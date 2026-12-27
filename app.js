@@ -203,7 +203,10 @@ async function renderPage(i) {
     if (Math.abs(v.width - p.w) > 1 || Math.abs(v.height - p.h) > 1) { p.w = v.width; p.h = v.height; p.el.style.width = Math.floor(p.w * scale) + 'px'; p.el.style.height = Math.floor(p.h * scale) + 'px'; }
   }
   const viewport = page.getViewport({ scale });
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  // חדות: מציירים לפי צפיפות המסך, עד גבול של כ-16 מיליון פיקסלים לעמוד
+  let dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const maxPx = 16e6;
+  if (viewport.width * viewport.height * dpr * dpr > maxPx) dpr = Math.max(0.5, Math.sqrt(maxPx / (viewport.width * viewport.height)));
   const canvas = document.createElement('canvas');
   canvas.width = Math.floor(viewport.width * dpr); canvas.height = Math.floor(viewport.height * dpr);
   const task = page.render({ canvasContext: canvas.getContext('2d'), viewport, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null });
@@ -730,7 +733,34 @@ $('btnZoomIn').onclick = () => zoomStep(1);
 $('btnZoomOut').onclick = () => zoomStep(-1);
 $('main').addEventListener('scroll', () => renderVisible(), { passive: true });
 $('main').addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); zoomStep(e.deltaY < 0 ? 1 : -1); } }, { passive: false });
-window.addEventListener('resize', () => { if (S.zoomMode === 'width' || S.zoomMode === 'page') applyZoom(S.zoomMode); });
+let lastDpr = window.devicePixelRatio || 1;
+window.addEventListener('resize', () => {
+  const d = window.devicePixelRatio || 1;
+  if (S.zoomMode === 'width' || S.zoomMode === 'page') applyZoom(S.zoomMode);
+  else if (d !== lastDpr && S.kind === 'pdf') { S.pages.forEach(p => { p.rendered = 0; }); renderVisible(); }
+  lastDpr = d;
+});
+// צביטה במסך מגע: מגדילים דרך התוכנה (חד) ולא דרך הדפדפן (מטושטש)
+(() => {
+  const main = $('main'); let d0 = 0, s0 = 1;
+  const dist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  main.addEventListener('touchstart', e => { if (e.touches.length === 2) { d0 = dist(e.touches); s0 = S.kind === 'doc' ? (S.docScale || 1) : S.scale; } }, { passive: true });
+  main.addEventListener('touchmove', e => {
+    if (e.touches.length !== 2 || !d0) return;
+    e.preventDefault();
+    const f = dist(e.touches) / d0;
+    if (S.kind === 'pdf') { S.pages.forEach(p => { if (p.el) { p.el.style.transformOrigin = 'top center'; } }); $('pages').style.transform = `scale(${f})`; $('pages').style.transformOrigin = 'top center'; }
+    else if ($('doc')) $('doc').style.zoom = Math.max(0.5, Math.min(4, s0 * f));
+  }, { passive: false });
+  main.addEventListener('touchend', e => {
+    if (!d0 || e.touches.length >= 2) return;
+    const tr = $('pages').style.transform; const m = /scale\(([\d.]+)\)/.exec(tr || '');
+    $('pages').style.transform = '';
+    const f = m ? +m[1] : 1; d0 = 0;
+    if (S.kind === 'pdf' && Math.abs(f - 1) > 0.02) applyZoom(String(Math.max(0.25, Math.min(5, s0 * f)).toFixed(3)));
+    else if (S.kind === 'doc' && $('doc')) { S.docScale = parseFloat($('doc').style.zoom) || 1; S.zoomMode = String(S.docScale); setZoomSel(); }
+  }, { passive: true });
+})();
 $('q').addEventListener('input', scheduleSearch);
 $('q').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (S.query !== HS.normQuery($('q').value)) runSearch(false); else gotoResult(S.cur + (e.shiftKey ? -1 : 1)); } });
 $('optWhole').onchange = $('optPrefix').onchange = () => runSearch(false);
@@ -791,8 +821,8 @@ async function initSW() {
       const w = swReg.installing;
       w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) showUpdate(w); });
     });
-    let reloaded = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloaded) { reloaded = true; location.reload(); } });
+    let reloaded = false; const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
   } catch (e) { console.warn('sw', e); }
 }
 async function checkUpdate(manual) {

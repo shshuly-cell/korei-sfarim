@@ -2,7 +2,7 @@
 <html lang="he" dir="rtl">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>קורא ספרים</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
@@ -43,7 +43,7 @@
   #outline .oi { padding:5px 12px; cursor:pointer; font-size:14px; border-bottom:1px solid #eceef1; }
   #outline .oi:hover { background:#e8edf5; }
   .empty { padding:16px; color:#666; font-size:14px; line-height:1.6; }
-  #main { position:fixed; top:48px; bottom:0; right:340px; left:0; overflow:auto; }
+  #main { touch-action:pan-x pan-y; position:fixed; top:48px; bottom:0; right:340px; left:0; overflow:auto; }
   body.noside #main { right:0; }
   #pages { padding:16px 0 40px; }
   .page { position:relative; margin:0 auto 14px; background:#fff; box-shadow:0 1px 4px rgba(0,0,0,.25); }
