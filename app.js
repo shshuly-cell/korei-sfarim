@@ -50,6 +50,7 @@ async function openFile(file) {
     showDropMsg('לא הצלחתי לפתוח את הקובץ: ' + (e && e.message || e));
   }
   $('btnPrint').disabled = !S.kind;
+  $('btnShare').disabled = !S.kind;
 }
 function showDropMsg(msg) {
   $('drop').style.display = 'flex';
@@ -717,6 +718,22 @@ function doPrint() {
   setTimeout(() => { ifr.remove(); }, 10 * 60 * 1000);
 }
 
+// ---------- שיתוף ----------
+async function doShare() {
+  const f = S.file; if (!f) return;
+  const type = f.type || (/\.pdf$/i.test(f.name) ? 'application/pdf' : /\.docx$/i.test(f.name) ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : 'text/plain');
+  const file = new File([f], f.name, { type });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: f.name }); return; }
+    catch (e) { if (e && e.name === 'AbortError') return; }
+  }
+  // אין שיתוף קבצים בדפדפן הזה: שומרים עותק, ומצרפים אותו ידנית
+  const url = URL.createObjectURL(file);
+  const a = document.createElement('a'); a.href = url; a.download = f.name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  status('הדפדפן הזה לא יודע לשתף קבצים ישירות. שמרתי עותק של הקובץ בהורדות, ואפשר לצרף אותו להודעה או למייל.', { hide: 9000 });
+}
+
 // ---------- עזרים ----------
 function escapeHtml(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
@@ -724,6 +741,18 @@ function escapeHtml(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;
 $('btnOpen').onclick = $('btnOpen2').onclick = () => $('fileInput').click();
 $('fileInput').onchange = e => { openFile(e.target.files[0]); e.target.value = ''; };
 $('btnPrint').onclick = doPrint;
+$('btnShare').onclick = e => {
+  e.stopPropagation();
+  const m = $('shareMenu'), r = $('btnShare').getBoundingClientRect();
+  m.style.right = Math.max(4, window.innerWidth - r.right) + 'px';
+  m.style.display = m.style.display === 'block' ? 'none' : 'block';
+};
+$('shareMenu').onclick = e => {
+  const b = e.target.closest('[data-sact]'); if (!b) return;
+  $('shareMenu').style.display = 'none';
+  if (b.dataset.sact === 'send') doShare(); else doPrint();
+};
+document.addEventListener('click', e => { if (!e.target.closest('#shareMenu') && e.target.id !== 'btnShare') $('shareMenu').style.display = 'none'; });
 $('btnSide').onclick = () => { document.body.classList.toggle('noside'); setTimeout(() => applyZoom(S.zoomMode), 50); };
 $('btnPrev').onclick = () => goPage(currentPage() - 1);
 $('btnNext').onclick = () => goPage(currentPage() + 1);

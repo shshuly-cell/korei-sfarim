@@ -75,7 +75,7 @@
   #updateBar { position:fixed; top:48px; left:0; right:0; background:#fff4c2; color:#333; text-align:center; padding:8px; z-index:25; display:none; font-size:14px; }
   #updateBar button { font:inherit; margin-inline-start:10px; padding:3px 12px; border-radius:5px; border:1px solid #a88; background:#fff; cursor:pointer; }
   @media print {
-    #top, #side, #status, #menu, #updateBar { display:none !important; }
+    #top, #side, #status, #menu, #shareMenu, #updateBar { display:none !important; }
     #main { position:static; overflow:visible; }
     #doc { box-shadow:none; margin:0; padding:0; max-width:none; transform:none !important; }
     body { background:#fff; }
@@ -87,6 +87,7 @@
   <button class="tb" id="btnSide" title="הצגת או הסתרת חלונית הצד">☰</button>
   <button class="tb" id="btnOpen" title="פתיחת קובץ (Ctrl+O)">📂 פתיחה</button>
   <button class="tb" id="btnPrint" title="הדפסה (Ctrl+P)" disabled>🖨 הדפסה</button>
+  <button class="tb" id="btnShare" title="שיתוף הקובץ (וואטסאפ, מייל ועוד)" disabled>📤 שיתוף</button>
   <div class="sep"></div>
   <div id="pageBox">
     <button class="tb" id="btnPrev" title="עמוד קודם">▶</button>
@@ -109,6 +110,10 @@
   <button class="tb" id="btnMenu" title="עוד">⋮</button>
 </div>
 <div id="updateBar">יש גרסה חדשה של התוכנה. <button id="btnUpdateNow">עדכון עכשיו</button></div>
+<div id="shareMenu" style="position:fixed;top:48px;background:#fff;color:#222;border-radius:8px;box-shadow:0 4px 18px rgba(0,0,0,.3);z-index:40;display:none;min-width:200px;padding:6px 0">
+  <button data-sact="send" style="display:block;width:100%;text-align:right;border:0;background:none;padding:10px 16px;font:inherit;font-size:15px;cursor:pointer">📤 שליחה (וואטסאפ, מייל ועוד)</button>
+  <button data-sact="print" style="display:block;width:100%;text-align:right;border:0;background:none;padding:10px 16px;font:inherit;font-size:15px;cursor:pointer">🖨 הדפסה</button>
+</div>
 <div id="menu">
   <button data-act="ocrPage">זיהוי טקסט בעמוד הנוכחי</button>
   <button data-act="ocrAll">זיהוי טקסט בכל העמודים הסרוקים</button>
