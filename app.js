@@ -718,6 +718,24 @@ function doPrint() {
   setTimeout(() => { ifr.remove(); }, 10 * 60 * 1000);
 }
 
+// ---------- רוחב החלונית הצדדית ----------
+function setSideWidth(w) {
+  w = Math.max(180, Math.min(Math.round(window.innerWidth * 0.6), Math.round(w)));
+  $('side').style.width = w + 'px';
+  $('main').style.right = document.body.classList.contains('noside') ? '0' : w + 'px';
+  try { localStorage.setItem('sideWidth', w); } catch {}
+}
+(() => {
+  const saved = +(localStorage.getItem('sideWidth') || 0);
+  if (saved) setSideWidth(saved);
+  const grip = $('sideGrip'); let dragging = false;
+  const move = x => setSideWidth(window.innerWidth - x);
+  grip.addEventListener('pointerdown', e => { dragging = true; grip.setPointerCapture(e.pointerId); document.body.classList.add('resizing'); e.preventDefault(); });
+  grip.addEventListener('pointermove', e => { if (dragging) move(e.clientX); });
+  const end = () => { if (!dragging) return; dragging = false; document.body.classList.remove('resizing'); applyZoom(S.zoomMode); };
+  grip.addEventListener('pointerup', end); grip.addEventListener('pointercancel', end);
+})();
+
 // ---------- שיתוף ----------
 async function doShare() {
   const f = S.file; if (!f) return;
@@ -753,7 +771,7 @@ $('shareMenu').onclick = e => {
   if (b.dataset.sact === 'send') doShare(); else doPrint();
 };
 document.addEventListener('click', e => { if (!e.target.closest('#shareMenu') && e.target.id !== 'btnShare') $('shareMenu').style.display = 'none'; });
-$('btnSide').onclick = () => { document.body.classList.toggle('noside'); setTimeout(() => applyZoom(S.zoomMode), 50); };
+$('btnSide').onclick = () => { document.body.classList.toggle('noside'); $('main').style.right = document.body.classList.contains('noside') ? '0' : ($('side').offsetWidth || 340) + 'px'; setTimeout(() => applyZoom(S.zoomMode), 50); };
 $('btnPrev').onclick = () => goPage(currentPage() - 1);
 $('btnNext').onclick = () => goPage(currentPage() + 1);
 $('pageNum').onchange = e => goPage(+e.target.value);
@@ -820,6 +838,10 @@ document.addEventListener('keydown', e => {
   else if ((e.ctrlKey || e.metaKey) && (k === '=' || k === '+')) { e.preventDefault(); zoomStep(1); }
   else if ((e.ctrlKey || e.metaKey) && k === '-') { e.preventDefault(); zoomStep(-1); }
   else if (k === 'f3') { e.preventDefault(); gotoResult(S.cur + (e.shiftKey ? -1 : 1)); }
+  else if ((k === 'arrowleft' || k === 'arrowright') && S.kind === 'pdf' && !e.ctrlKey && !e.altKey && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) {
+    e.preventDefault();
+    goPage(currentPage() + (k === 'arrowleft' ? 1 : -1));
+  }
   else if (document.activeElement === document.body && S.kind === 'pdf') {
     if (k === 'pagedown') { /* ברירת מחדל */ }
     if (k === 'home' && e.ctrlKey) goPage(1);

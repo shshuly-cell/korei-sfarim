@@ -23,6 +23,9 @@
   #zoomSel { border-radius:4px; border:0; padding:3px; }
   #side { position:fixed; top:48px; bottom:0; right:0; width:340px; background:var(--side); border-left:1px solid #c8ccd2; display:flex; flex-direction:column; z-index:10; }
   body.noside #side { display:none; }
+  #sideGrip { position:absolute; top:0; bottom:0; left:-4px; width:8px; cursor:col-resize; z-index:11; }
+  #sideGrip:hover, body.resizing #sideGrip { background:rgba(47,74,109,.25); }
+  body.resizing { user-select:none; cursor:col-resize; }
   #tabs { display:flex; border-bottom:1px solid #c8ccd2; }
   #tabs button { flex:1; border:0; background:none; padding:9px; cursor:pointer; font:inherit; font-size:14px; border-bottom:3px solid transparent; }
   #tabs button.on { border-bottom-color:var(--bar); font-weight:600; }
@@ -125,6 +128,7 @@
   <button data-act="about">אודות</button>
 </div>
 <div id="side">
+  <div id="sideGrip" title="גרירה משנה את רוחב החלונית"></div>
   <div id="tabs"><button data-tab="search" class="on">חיפוש</button><button data-tab="outline">כותרות</button></div>
   <div class="pane on" id="pane-search">
     <div id="searchBox">
