@@ -838,6 +838,22 @@ if ('launchQueue' in window) {
   });
 }
 
+// קובץ ששותף לתוכנה מהטלפון
+(async () => {
+  if (!/[?&]shared=1/.test(location.search) || !('caches' in window)) return;
+  try {
+    const c = await caches.open('kore-sfarim-share');
+    const r = await c.match('./shared-file');
+    if (r) {
+      const name = decodeURIComponent(r.headers.get('X-File-Name') || 'file.pdf');
+      const blob = await r.blob();
+      await c.delete('./shared-file');
+      openFile(new File([blob], name, { type: blob.type }));
+    }
+  } catch (e) { console.warn(e); }
+  history.replaceState(null, '', location.pathname);
+})();
+
 // ---------- עבודה בלי אינטרנט ועדכונים ----------
 let swReg = null;
 async function initSW() {
