@@ -1,0 +1,805 @@
+import * as pdfjsLib from './vendor/pdfjs/pdf.min.mjs';
+pdfjsLib.GlobalWorkerOptions.workerSrc = './vendor/pdfjs/pdf.worker.min.mjs';
+const HS = window.HebSearch;
+const $ = id => document.getElementById(id);
+
+// ---------- מצב ----------
+const S = {
+  kind: null,          // 'pdf' | 'doc'
+  file: null, fileKey: '', pdf: null, numPages: 0,
+  pages: [],           // לכל עמוד: {w,h (ב-scale 1), el, canvas, rendered, renderTask, text:{items,index}|null, ocr:{words,index}|null, scanned}
+  scale: 1, zoomMode: 'width',
+  results: [], cur: -1, query: '',
+  extractDone: 0, ocrCancel: false, modelVer: null,
+};
+
+// ---------- הודעות סטטוס ----------
+let statusTimer = null;
+function status(text, opts = {}) {
+  const box = $('status');
+  if (!text) { box.style.display = 'none'; return; }
+  box.style.display = 'block';
+  $('statusText').textContent = text;
+  $('statusCancel').hidden = !opts.cancel;
+  $('statusCancel').onclick = opts.cancel || null;
+  const bar = box.querySelector('.bar');
+  bar.hidden = opts.progress == null;
+  if (opts.progress != null) bar.firstElementChild.style.width = (opts.progress * 100).toFixed(1) + '%';
+  clearTimeout(statusTimer);
+  if (opts.hide) statusTimer = setTimeout(() => status(''), opts.hide);
+}
+
+// ---------- פתיחת קובץ ----------
+async function openFile(file) {
+  if (!file) return;
+  closeDoc();
+  S.file = file;
+  S.fileKey = `${file.name}|${file.size}|${file.lastModified || 0}`;
+  $('fname').textContent = file.name;
+  document.title = file.name + ' – קורא ספרים';
+  $('drop').style.display = 'none';
+  const name = file.name.toLowerCase();
+  try {
+    if (name.endsWith('.pdf') || file.type === 'application/pdf') await openPdf(file);
+    else if (name.endsWith('.docx')) await openDocx(file);
+    else if (name.endsWith('.txt') || file.type.startsWith('text/')) await openTxt(file);
+    else if (name.endsWith('.doc')) { showDropMsg('קובצי וורד ישנים (doc) לא נפתחים כאן. אפשר לשמור אותם בוורד כ-docx ולפתוח שוב.'); }
+    else showDropMsg('סוג הקובץ הזה לא נתמך. אפשר לפתוח PDF, docx או txt.');
+  } catch (e) {
+    console.error(e);
+    showDropMsg('לא הצלחתי לפתוח את הקובץ: ' + (e && e.message || e));
+  }
+  $('btnPrint').disabled = !S.kind;
+}
+function showDropMsg(msg) {
+  $('drop').style.display = 'flex';
+  $('drop').querySelector('div:nth-child(2)').textContent = msg;
+}
+function closeDoc() {
+  S.ocrCancel = true;
+  if (S.pdf) { try { S.pdf.destroy(); } catch {} }
+  Object.assign(S, { kind: null, pdf: null, numPages: 0, pages: [], results: [], cur: -1, extractDone: 0 });
+  $('pages').innerHTML = '';
+  $('results').innerHTML = '';
+  $('outline').innerHTML = '<div class="empty">אין מסמך פתוח.</div>';
+  $('searchInfo').textContent = '';
+  $('btnOcr').disabled = true;
+  status('');
+}
+
+// ---------- PDF ----------
+async function openPdf(file) {
+  S.kind = 'pdf';
+  const data = new Uint8Array(await file.arrayBuffer());
+  S.pdfBytes = data.slice(0);
+  status('פותח את הקובץ…');
+  const pdf = await pdfjsLib.getDocument({
+    data, cMapUrl: './vendor/pdfjs/cmaps/', cMapPacked: true,
+    standardFontDataUrl: './vendor/pdfjs/standard_fonts/', isEvalSupported: false,
+  }).promise;
+  S.pdf = pdf; S.numPages = pdf.numPages;
+  $('pageCount').textContent = '/ ' + pdf.numPages;
+  const p1 = await pdf.getPage(1);
+  const v1 = p1.getViewport({ scale: 1 });
+  for (let i = 0; i < pdf.numPages; i++) S.pages.push({ w: v1.width, h: v1.height, sized: i === 0, rendered: 0, text: null, ocr: null, scanned: false });
+  buildPageEls();
+  applyZoom(S.zoomMode);
+  setupObserver();
+  status('');
+  loadOutline();
+  extractAllText();
+}
+
+function buildPageEls() {
+  const frag = document.createDocumentFragment();
+  S.pages.forEach((p, i) => {
+    const el = document.createElement('div');
+    el.className = 'page'; el.dataset.i = i;
+    el.innerHTML = `<div class="pnum">${i + 1}</div>`;
+    p.el = el; frag.appendChild(el);
+  });
+  $('pages').appendChild(frag);
+}
+
+function layoutPages() {
+  S.pages.forEach(p => {
+    p.el.style.width = Math.floor(p.w * S.scale) + 'px';
+    p.el.style.height = Math.floor(p.h * S.scale) + 'px';
+  });
+}
+
+function fitScale(mode) {
+  const main = $('main');
+  const p = S.pages[currentPage() - 1] || S.pages[0];
+  if (!p) return 1;
+  const availW = main.clientWidth - 40, availH = main.clientHeight - 30;
+  if (mode === 'width') return Math.max(0.2, availW / p.w);
+  if (mode === 'page') return Math.max(0.2, Math.min(availW / p.w, availH / p.h));
+  return +mode;
+}
+
+function applyZoom(mode, keepPage = true) {
+  if (S.kind === 'doc') { applyDocZoom(mode); return; }
+  if (!S.pages.length) return;
+  const pg = keepPage ? currentPage() : 1;
+  const main = $('main');
+  const p = S.pages[pg - 1];
+  const rel = p && p.el ? (main.scrollTop - p.el.offsetTop) / (p.el.offsetHeight || 1) : 0;
+  S.zoomMode = mode;
+  S.scale = fitScale(mode);
+  setZoomSel();
+  layoutPages();
+  S.pages.forEach(pp => { pp.rendered = 0; });
+  if (p) main.scrollTop = p.el.offsetTop + rel * p.el.offsetHeight;
+  renderVisible();
+}
+function setZoomSel() {
+  const sel = $('zoomSel');
+  const val = String(S.zoomMode);
+  if ([...sel.options].some(o => o.value === val && !o.hidden)) sel.value = val;
+  else { const c = sel.querySelector('[value=custom]'); c.hidden = false; c.textContent = Math.round(S.scale * 100) + '%'; sel.value = 'custom'; }
+}
+function zoomStep(dir) {
+  const steps = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
+  const cur = S.kind === 'doc' ? (S.docScale || 1) : S.scale;
+  let next = dir > 0 ? steps.find(s => s > cur + 0.01) : [...steps].reverse().find(s => s < cur - 0.01);
+  if (!next) return;
+  applyZoom(String(next));
+}
+
+// עמוד נוכחי לפי הגלילה
+function currentPage() {
+  if (!S.pages.length) return 1;
+  const top = $('main').scrollTop + 60;
+  let lo = 0, hi = S.pages.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (S.pages[mid].el.offsetTop <= top) lo = mid; else hi = mid - 1; }
+  return lo + 1;
+}
+function goPage(n, yFrac) {
+  n = Math.max(1, Math.min(S.numPages, n | 0));
+  const p = S.pages[n - 1]; if (!p) return;
+  $('main').scrollTop = p.el.offsetTop - 10 + (yFrac ? yFrac * p.el.offsetHeight - $('main').clientHeight / 3 : 0);
+  $('pageNum').value = n;
+}
+
+// ---------- ציור עמודים ----------
+let observer = null;
+function setupObserver() {
+  observer = new IntersectionObserver(() => renderVisible(), { root: $('main'), rootMargin: '600px 0px' });
+  S.pages.forEach(p => observer.observe(p.el));
+}
+let renderQueued = false;
+function renderVisible() {
+  if (renderQueued) return; renderQueued = true;
+  requestAnimationFrame(() => {
+    renderQueued = false;
+    if (S.kind !== 'pdf') return;
+    const main = $('main'), top = main.scrollTop - 800, bot = main.scrollTop + main.clientHeight + 800;
+    S.pages.forEach((p, i) => {
+      const t = p.el.offsetTop, b = t + p.el.offsetHeight;
+      const vis = b > top && t < bot;
+      if (vis && p.rendered !== S.scale) renderPage(i);
+      else if (!vis && p.rendered && (t > bot + 3000 || b < top - 3000)) unrenderPage(i);
+    });
+    $('pageNum').value = currentPage();
+  });
+}
+function unrenderPage(i) {
+  const p = S.pages[i];
+  if (p.renderTask) { try { p.renderTask.cancel(); } catch {} p.renderTask = null; }
+  p.el.querySelectorAll('canvas,.textLayer,.hlLayer').forEach(n => n.remove());
+  p.rendered = 0;
+}
+async function renderPage(i) {
+  const p = S.pages[i];
+  const scale = S.scale;
+  p.rendered = scale;
+  if (p.renderTask) { try { p.renderTask.cancel(); } catch {} }
+  let page;
+  try { page = await S.pdf.getPage(i + 1); } catch { return; }
+  if (!p.sized) {
+    const v = page.getViewport({ scale: 1 });
+    p.sized = true;
+    if (Math.abs(v.width - p.w) > 1 || Math.abs(v.height - p.h) > 1) { p.w = v.width; p.h = v.height; p.el.style.width = Math.floor(p.w * scale) + 'px'; p.el.style.height = Math.floor(p.h * scale) + 'px'; }
+  }
+  const viewport = page.getViewport({ scale });
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.floor(viewport.width * dpr); canvas.height = Math.floor(viewport.height * dpr);
+  const task = page.render({ canvasContext: canvas.getContext('2d'), viewport, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null });
+  p.renderTask = task;
+  try { await task.promise; } catch (e) { return; }
+  if (p.rendered !== scale) return;
+  p.el.querySelectorAll('canvas,.textLayer,.hlLayer').forEach(n => n.remove());
+  p.el.appendChild(canvas);
+  // שכבת טקסט לבחירה והעתקה
+  try {
+    const tc = p.textContent || await page.getTextContent();
+    const tl = document.createElement('div'); tl.className = 'textLayer';
+    tl.style.setProperty('--scale-factor', scale);
+    p.el.appendChild(tl);
+    const layer = new pdfjsLib.TextLayer({ textContentSource: tc, container: tl, viewport });
+    await layer.render();
+  } catch (e) { /* לא חיוני */ }
+  const hl = document.createElement('div'); hl.className = 'hlLayer'; p.el.appendChild(hl);
+  p.renderTask = null;
+  drawHighlights(i);
+}
+
+// ---------- כותרות ----------
+async function loadOutline() {
+  const box = $('outline');
+  let outline = null;
+  try { outline = await S.pdf.getOutline(); } catch {}
+  if (outline && outline.length) {
+    box.innerHTML = '';
+    const add = async (items, depth) => {
+      for (const it of items) {
+        const d = document.createElement('div'); d.className = 'oi';
+        d.style.paddingInlineStart = (12 + depth * 16) + 'px';
+        d.textContent = it.title; d.dir = 'auto';
+        d.onclick = async () => {
+          try {
+            let dest = it.dest; if (typeof dest === 'string') dest = await S.pdf.getDestination(dest);
+            if (dest) { const idx = typeof dest[0] === 'number' ? dest[0] : await S.pdf.getPageIndex(dest[0]); goPage(idx + 1); }
+          } catch {}
+        };
+        box.appendChild(d);
+        if (it.items && it.items.length) await add(it.items, depth + 1);
+      }
+    };
+    await add(outline, 0);
+    S.hasOutline = true;
+  } else {
+    S.hasOutline = false;
+    box.innerHTML = '<div class="empty">אין בקובץ תוכן עניינים מובנה. אחרי שהקובץ ייסרק לחיפוש, יוצגו כאן שורות שנראות כמו כותרות.</div>';
+  }
+}
+function buildGuessedHeadings() {
+  if (S.hasOutline) return;
+  const sizes = [];
+  S.pages.forEach(p => p.text && p.text.items.forEach(it => { if (it.str && it.str.trim()) sizes.push(Math.hypot(it.transform[2], it.transform[3])); }));
+  if (sizes.length < 20) { $('outline').innerHTML = '<div class="empty">לא נמצאו כותרות בקובץ.</div>'; return; }
+  sizes.sort((a, b) => a - b);
+  const median = sizes[Math.floor(sizes.length / 2)];
+  const heads = [];
+  S.pages.forEach((p, pi) => {
+    if (!p.text) return;
+    // מקבצים פריטים לשורות
+    const lines = [];
+    for (const it of p.text.items) {
+      if (!it.str || !it.str.trim()) continue;
+      const h = Math.hypot(it.transform[2], it.transform[3]), y = it.transform[5];
+      let L = lines.find(l => Math.abs(l.y - y) < h * 0.5 && Math.abs(l.h - h) < h * 0.2);
+      if (!L) { L = { y, h, parts: [] }; lines.push(L); }
+      L.parts.push(it);
+    }
+    for (const L of lines) {
+      if (L.h < median * 1.3) continue;
+      const rtl = L.parts.some(it => /[\u0590-\u05ff]/.test(it.str));
+      L.parts.sort((a, b) => rtl ? b.transform[4] - a.transform[4] : a.transform[4] - b.transform[4]);
+      const t = L.parts.map(x => x.str).join(' ').replace(/\s+/g, ' ').trim();
+      if (t.length < 2 || t.length > 80) continue;
+      heads.push({ t, page: pi + 1, h: L.h, yf: 1 - L.y / p.h });
+    }
+  });
+  if (!heads.length) { $('outline').innerHTML = '<div class="empty">לא נמצאו כותרות בקובץ.</div>'; return; }
+  const big = [...new Set(heads.map(h => Math.round(h.h)))].sort((a, b) => b - a);
+  const box = $('outline'); box.innerHTML = '<div class="empty" style="padding:8px 12px;font-size:12px">אין תוכן עניינים בקובץ. אלה שורות באותיות גדולות שנראות כמו כותרות.</div>';
+  heads.slice(0, 2000).forEach(h => {
+    const d = document.createElement('div'); d.className = 'oi'; d.dir = 'auto';
+    const lvl = Math.min(2, big.indexOf(Math.round(h.h)));
+    d.style.paddingInlineStart = (12 + lvl * 16) + 'px';
+    d.innerHTML = `${escapeHtml(h.t)} <span style="color:#889;font-size:11px">(${h.page})</span>`;
+    d.onclick = () => goPage(h.page, h.yf);
+    box.appendChild(d);
+  });
+}
+
+// ---------- הוצאת טקסט לחיפוש ----------
+async function extractAllText() {
+  const n = S.numPages, pdf = S.pdf;
+  let scanned = 0;
+  for (let i = 0; i < n; i++) {
+    if (S.pdf !== pdf) return;
+    try {
+      const page = await pdf.getPage(i + 1);
+      const tc = await page.getTextContent();
+      const p = S.pages[i];
+      p.textContent = tc;
+      const items = tc.items;
+      const index = HS.buildIndex(HS.piecesFromPdfItems(items));
+      p.text = { items, index };
+      const letters = index.norm.replace(/\s/g, '').length;
+      p.scanned = letters < 15;
+      if (p.scanned) scanned++;
+      if (!p.sized) { const v = page.getViewport({ scale: 1 }); if (Math.abs(v.width - p.w) > 1 || Math.abs(v.height - p.h) > 1) { p.w = v.width; p.h = v.height; p.el.style.width = Math.floor(p.w * S.scale) + 'px'; p.el.style.height = Math.floor(p.h * S.scale) + 'px'; } p.sized = true; }
+      page.cleanup();
+    } catch (e) { console.warn('page', i, e); }
+    S.extractDone = i + 1;
+    if (i % 10 === 9 || i === n - 1) {
+      status(`מכין את הקובץ לחיפוש: ${i + 1} מתוך ${n}`, { progress: (i + 1) / n });
+      if (S.query) runSearch(true);
+      await new Promise(r => setTimeout(r, 0));
+    }
+  }
+  S.scannedCount = scanned;
+  $('btnOcr').disabled = false;
+  await loadCachedOcr();
+  if (scanned > 0) {
+    const cachedOcr = S.pages.filter(p => p.scanned && p.ocr).length;
+    const left = scanned - cachedOcr;
+    if (left > 0) status(`${left} עמודים בקובץ הם סריקה בלי טקסט. כדי לחפש בהם, לוחצים על "זיהוי טקסט בסריקה".`, { hide: 9000 });
+    else status(`הקובץ מוכן לחיפוש (כולל ${cachedOcr} עמודים סרוקים שזוהו בעבר).`, { hide: 4000 });
+  } else status('הקובץ מוכן לחיפוש.', { hide: 2500 });
+  buildGuessedHeadings();
+  if (S.query) runSearch(true);
+}
+
+// ---------- חיפוש ----------
+let searchTimer = null;
+function scheduleSearch() { clearTimeout(searchTimer); searchTimer = setTimeout(() => runSearch(false), 250); }
+function runSearch(keepCur) {
+  const raw = $('q').value;
+  const q = HS.normQuery(raw);
+  S.query = q;
+  const opts = { wholeWord: $('optWhole').checked, prefixes: $('optPrefix').checked && !$('optWhole').checked };
+  const prevCur = S.results[S.cur];
+  S.results = [];
+  if (!q) { renderResults(); clearAllHighlights(); return; }
+  if (S.kind === 'pdf') {
+    S.pages.forEach((p, i) => {
+      for (const src of ['text', 'ocr']) {
+        const t = p[src]; if (!t) continue;
+        for (const m of HS.findAll(t.index, q, opts)) S.results.push({ page: i, src, m });
+      }
+    });
+  } else if (S.kind === 'doc') {
+    for (const m of HS.findAll(S.docIndex, q, opts)) S.results.push({ page: 0, src: 'doc', m });
+  }
+  if (keepCur && prevCur) {
+    const k = S.results.findIndex(r => r.page === prevCur.page && r.m.start === prevCur.m.start && r.src === prevCur.src);
+    S.cur = k;
+  } else S.cur = -1;
+  renderResults();
+  if (S.kind === 'doc') markDoc();
+  else S.pages.forEach((p, i) => drawHighlights(i));
+  if (!keepCur && S.results.length) gotoResult(firstResultFromHere());
+}
+function firstResultFromHere() {
+  if (S.kind !== 'pdf') return 0;
+  const cp = currentPage() - 1;
+  const k = S.results.findIndex(r => r.page >= cp);
+  return k < 0 ? 0 : k;
+}
+function renderResults() {
+  const box = $('results');
+  const n = S.results.length;
+  if (!S.query) { box.innerHTML = ''; $('searchInfo').textContent = ''; return; }
+  const pagesHit = new Set(S.results.map(r => r.page)).size;
+  let info = n ? (S.kind === 'pdf' ? `${n} תוצאות ב-${pagesHit} עמודים` : `${n} תוצאות`) : 'לא נמצא';
+  if (S.kind === 'pdf' && S.extractDone < S.numPages) info += ` (נסרקו ${S.extractDone} מתוך ${S.numPages} עמודים)`;
+  const unOcr = S.kind === 'pdf' ? S.pages.filter(p => p.scanned && !p.ocr).length : 0;
+  $('searchInfo').textContent = info;
+  const MAX = 3000;
+  const html = [];
+  S.results.slice(0, MAX).forEach((r, k) => {
+    const idx = r.src === 'doc' ? S.docIndex : S.pages[r.page][r.src].index;
+    const sn = HS.snippet(idx, r.m, 40);
+    const where = r.src === 'doc' ? (docSectionFor(r.m.start) || '') : `עמוד ${r.page + 1}`;
+    html.push(`<div class="res${k === S.cur ? ' cur' : ''}" data-k="${k}"><div class="pg">${escapeHtml(where)}${r.src === 'ocr' ? '<span class="ocrtag">מזיהוי סריקה</span>' : ''}</div><div dir="auto">${escapeHtml(sn.pre)}<mark>${escapeHtml(sn.hit)}</mark>${escapeHtml(sn.post)}</div></div>`);
+  });
+  if (n > MAX) html.push(`<div class="empty">מוצגות ${MAX} התוצאות הראשונות.</div>`);
+  if (unOcr) html.push(`<div class="empty">${unOcr} עמודים סרוקים עוד לא זוהו, ולכן לא חיפשתי בהם. לוחצים על "זיהוי טקסט בסריקה" כדי לכלול אותם.</div>`);
+  box.innerHTML = html.join('');
+}
+function gotoResult(k) {
+  if (!S.results.length) return;
+  k = (k + S.results.length) % S.results.length;
+  S.cur = k;
+  const r = S.results[k];
+  document.querySelectorAll('#results .res.cur').forEach(e => e.classList.remove('cur'));
+  const el = document.querySelector(`#results .res[data-k="${k}"]`);
+  if (el) { el.classList.add('cur'); el.scrollIntoView({ block: 'nearest' }); }
+  $('searchInfo').textContent = `${k + 1} מתוך ${S.results.length}`;
+  if (S.kind === 'doc') { markDocCurrent(); return; }
+  const rects = resultRects(r);
+  const p = S.pages[r.page];
+  const yf = rects.length ? rects[0].y / p.h : 0;
+  goPage(r.page + 1, yf);
+  S.pages.forEach((pp, i) => drawHighlights(i));
+}
+
+// מלבנים (ביחידות עמוד, scale 1, ראשית למעלה-שמאל) של תוצאה
+function resultRects(r) {
+  const p = S.pages[r.page];
+  const t = p[r.src]; if (!t) return [];
+  const refs = new Set();
+  for (let i = r.m.start; i < r.m.end; i++) refs.add(t.index.refs[i]);
+  const out = [];
+  if (r.src === 'text') {
+    for (const ref of refs) {
+      const it = t.items[ref]; if (!it || !it.transform) continue;
+      const h = Math.hypot(it.transform[2], it.transform[3]);
+      const x = it.transform[4], y = it.transform[5];
+      const w = it.width || h * it.str.length * 0.5;
+      // מערכת הצירים של PDF: y כלפי מעלה
+      out.push({ x, y: p.h - y - h * 0.85, w, h: h * 1.15 });
+    }
+  } else {
+    for (const ref of refs) { const wd = t.words[ref]; if (wd) out.push({ x: wd.x0, y: wd.y0, w: wd.x1 - wd.x0, h: wd.y1 - wd.y0 }); }
+  }
+  return out;
+}
+function clearAllHighlights() { document.querySelectorAll('.hlLayer').forEach(l => l.innerHTML = ''); document.querySelectorAll('#doc mark').forEach(m => m.replaceWith(...m.childNodes)); }
+function drawHighlights(i) {
+  const p = S.pages[i]; if (!p || !p.el) return;
+  const layer = p.el.querySelector('.hlLayer'); if (!layer) return;
+  layer.innerHTML = '';
+  if (!S.query) return;
+  const curR = S.results[S.cur];
+  S.results.forEach(r => {
+    if (r.page !== i) return;
+    const isCur = r === curR;
+    for (const rc of resultRects(r)) {
+      const d = document.createElement('div'); d.className = 'hl' + (isCur ? ' cur' : '');
+      d.style.left = (rc.x * S.scale) + 'px'; d.style.top = (rc.y * S.scale) + 'px';
+      d.style.width = (rc.w * S.scale) + 'px'; d.style.height = (rc.h * S.scale) + 'px';
+      layer.appendChild(d);
+    }
+  });
+}
+
+// ---------- וורד וטקסט ----------
+async function openDocx(file) {
+  S.kind = 'doc';
+  status('פותח את המסמך…');
+  const ab = await file.arrayBuffer();
+  const res = await window.mammoth.convertToHtml({ arrayBuffer: ab }, { includeDefaultStyleMap: true });
+  showDocHtml(res.value);
+  status('');
+}
+async function openTxt(file) {
+  S.kind = 'doc';
+  const txt = await file.text();
+  showDocHtml(txt.split(/\r?\n/).map(l => `<p>${escapeHtml(l) || '&nbsp;'}</p>`).join(''));
+}
+function showDocHtml(html) {
+  $('pages').innerHTML = `<div id="doc" dir="rtl">${html}</div>`;
+  const doc = $('doc');
+  doc.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li,td,th').forEach(e => e.setAttribute('dir', 'auto'));
+  $('pageCount').textContent = ''; $('pageNum').value = '';
+  buildDocIndex();
+  // כותרות
+  const hs = [...doc.querySelectorAll('h1,h2,h3,h4,h5,h6')];
+  const box = $('outline');
+  if (!hs.length) box.innerHTML = '<div class="empty">אין במסמך כותרות מעוצבות.</div>';
+  else {
+    box.innerHTML = '';
+    hs.forEach(h => {
+      const d = document.createElement('div'); d.className = 'oi'; d.dir = 'auto';
+      d.style.paddingInlineStart = (12 + (+h.tagName[1] - 1) * 16) + 'px';
+      d.textContent = h.textContent.trim() || '—';
+      d.onclick = () => h.scrollIntoView({ block: 'start' });
+      box.appendChild(d);
+    });
+  }
+  S.docScale = 1;
+  applyDocZoom(S.zoomMode === 'page' ? 'width' : S.zoomMode);
+  if (S.query) runSearch(false);
+}
+function buildDocIndex() {
+  const doc = $('doc');
+  const walker = document.createTreeWalker(doc, NodeFilter.SHOW_TEXT);
+  const pieces = []; S.docNodes = [];
+  let n, lastBlock = null;
+  while ((n = walker.nextNode())) {
+    const block = n.parentElement.closest('p,h1,h2,h3,h4,h5,h6,li,td,th,div');
+    // כל קטע מסומן לפי תו, כדי שאפשר יהיה לסמן בדיוק
+    const k = S.docNodes.length; S.docNodes.push(n);
+    pieces.push({ str: n.nodeValue, ref: k, sep: block !== lastBlock });
+    lastBlock = block;
+  }
+  // אינדקס עם מיקום בתוך כל צומת
+  const norm = [], disp = [], refs = [], offs = [];
+  let lastSpace = true;
+  pieces.forEach(p => {
+    if (p.sep && !lastSpace) { norm.push(' '); disp.push(' '); refs.push(p.ref); offs.push(0); lastSpace = true; }
+    let off = 0;
+    for (const ch of p.str) {
+      const nc = HS.normChar(ch);
+      const here = off; off += ch.length;
+      if (nc === '') continue;
+      if (nc === ' ') { if (lastSpace) continue; norm.push(' '); disp.push(' '); refs.push(p.ref); offs.push(here); lastSpace = true; continue; }
+      norm.push(nc); disp.push(ch); refs.push(p.ref); offs.push(here); lastSpace = false;
+    }
+  });
+  S.docIndex = { norm: norm.join(''), disp, refs, offs };
+  // כותרת הקרובה לכל תוצאה
+  S.docHeads = [...doc.querySelectorAll('h1,h2,h3,h4,h5,h6')];
+}
+function docSectionFor(pos) {
+  if (!S.docHeads || !S.docHeads.length) return '';
+  const node = S.docNodes[S.docIndex.refs[pos]]; if (!node) return '';
+  let best = '';
+  for (const h of S.docHeads) { if (h.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) best = h.textContent.trim(); else break; }
+  return best;
+}
+function markDoc() {
+  // מסירים סימונים ובונים מחדש
+  const doc = $('doc'); if (!doc) return;
+  doc.querySelectorAll('mark').forEach(m => m.replaceWith(...m.childNodes));
+  doc.normalize();
+  buildDocIndex();
+  const opts = { wholeWord: $('optWhole').checked, prefixes: $('optPrefix').checked && !$('optWhole').checked };
+  const ms = S.query ? HS.findAll(S.docIndex, S.query, opts) : [];
+  S.results = ms.map(m => ({ page: 0, src: 'doc', m }));
+  // מסמנים מהסוף להתחלה כדי לא לקלקל מיקומים
+  const I = S.docIndex;
+  const segs = [];
+  ms.forEach((m, k) => {
+    let i = m.start;
+    while (i < m.end) {
+      const ref = I.refs[i]; let j = i;
+      while (j < m.end && I.refs[j] === ref) j++;
+      const node = S.docNodes[ref];
+      const a = I.offs[i], b = I.offs[j - 1] + 1;
+      segs.push({ node, a, b: Math.min(node.nodeValue.length, b + (node.nodeValue.codePointAt(b - 1) > 0xffff ? 1 : 0)), k });
+      i = j;
+    }
+  });
+  const byNode = new Map();
+  segs.forEach(s => { if (!byNode.has(s.node)) byNode.set(s.node, []); byNode.get(s.node).push(s); });
+  for (const [node, list] of byNode) {
+    list.sort((x, y) => y.a - x.a);
+    for (const s of list) {
+      try {
+        const r = document.createRange(); r.setStart(node, s.a); r.setEnd(node, s.b);
+        const mk = document.createElement('mark'); mk.dataset.k = s.k; r.surroundContents(mk);
+      } catch {}
+    }
+  }
+  renderResults();
+}
+function markDocCurrent() {
+  document.querySelectorAll('#doc mark.cur').forEach(m => m.classList.remove('cur'));
+  const ms = document.querySelectorAll(`#doc mark[data-k="${S.cur}"]`);
+  ms.forEach(m => m.classList.add('cur'));
+  if (ms[0]) ms[0].scrollIntoView({ block: 'center' });
+}
+function applyDocZoom(mode) {
+  const doc = $('doc'); if (!doc) return;
+  S.zoomMode = mode;
+  let s = 1;
+  if (mode === 'width' || mode === 'page') { const avail = $('main').clientWidth - 40; s = Math.max(0.5, Math.min(2.5, avail / 900)); if (s > 1) s = Math.min(s, 1.4); }
+  else s = +mode;
+  S.docScale = s; S.scale = s;
+  doc.style.zoom = s;
+  setZoomSel();
+}
+
+// ---------- זיהוי טקסט בסריקות (OCR) ----------
+let ocrScheduler = null, ocrLangsKey = '';
+async function getModelInfo() {
+  if (S.modelVer) return S.modelVer;
+  try { S.modelVer = await (await fetch('models/version.json', { cache: 'no-cache' })).json(); }
+  catch { S.modelVer = { version: 1, path: 'models/v1', langs: ['heb', 'eng'] }; }
+  return S.modelVer;
+}
+async function getScheduler() {
+  const info = await getModelInfo();
+  const useRashi = $('optRashi').checked && info.langs.includes('rashi');
+  const langs = ['heb', ...(useRashi ? ['rashi'] : []), 'eng'].join('+');
+  const key = langs + '|' + info.version;
+  if (ocrScheduler && ocrLangsKey === key) return ocrScheduler;
+  if (ocrScheduler) { await ocrScheduler.terminate(); ocrScheduler = null; }
+  status('טוען את מנוע הזיהוי…');
+  const sch = Tesseract.createScheduler();
+  const nWorkers = Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 2) - 1));
+  for (let i = 0; i < nWorkers; i++) {
+    const w = await Tesseract.createWorker(langs, 1, {
+      workerPath: new URL('vendor/tesseract/worker.min.js', location.href).href,
+      corePath: new URL('vendor/tesseract/core/', location.href).href,
+      langPath: new URL(info.path, location.href).href,
+      cacheMethod: 'none', gzip: true,
+    });
+    await w.setParameters({ tessedit_pageseg_mode: '3', preserve_interword_spaces: '1' });
+    sch.addWorker(w);
+  }
+  ocrScheduler = sch; ocrLangsKey = key;
+  return sch;
+}
+// מציירים את העמוד ברזולוציה גבוהה, עם הגדלה לאותיות קטנות, וממירים לשחור-לבן
+async function pageImage(i) {
+  const page = await S.pdf.getPage(i + 1);
+  const v1 = page.getViewport({ scale: 1 });
+  const small = $('optSmall').checked;
+  let scale = (small ? 400 : 300) / 72;
+  const maxPx = small ? 5200 : 4000;
+  scale = Math.min(scale, maxPx / Math.max(v1.width, v1.height));
+  const vp = page.getViewport({ scale });
+  const c = document.createElement('canvas'); c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  await page.render({ canvasContext: g, viewport: vp }).promise;
+  binarize(g, c.width, c.height, small);
+  page.cleanup();
+  return { canvas: c, scale };
+}
+function binarize(g, W, H, smooth) {
+  const d = g.getImageData(0, 0, W, H), a = d.data, n = W * H;
+  let gray = new Uint8ClampedArray(n);
+  for (let i = 0; i < n; i++) gray[i] = (a[i * 4] * 299 + a[i * 4 + 1] * 587 + a[i * 4 + 2] * 114) / 1000;
+  if (smooth) { // טשטוש קל מחבר אותיות שבורות
+    const b = new Uint8ClampedArray(n);
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+      const k = y * W + x;
+      b[k] = (gray[k] * 4 + gray[k - 1] + gray[k + 1] + gray[k - W] + gray[k + W]) >> 3;
+    }
+    gray = b;
+  }
+  const hist = new Array(256).fill(0); for (let i = 0; i < n; i++) hist[gray[i]]++;
+  let sum = 0; for (let t = 0; t < 256; t++) sum += t * hist[t];
+  let sB = 0, wB = 0, best = 0, th = 128;
+  for (let t = 0; t < 256; t++) { wB += hist[t]; if (!wB) continue; const wF = n - wB; if (!wF) break; sB += t * hist[t]; const mB = sB / wB, mF = (sum - sB) / wF; const v = wB * wF * (mB - mF) ** 2; if (v > best) { best = v; th = t; } }
+  for (let i = 0; i < n; i++) { const v = gray[i] > th ? 255 : 0; a[i * 4] = a[i * 4 + 1] = a[i * 4 + 2] = v; a[i * 4 + 3] = 255; }
+  g.putImageData(d, 0, 0);
+}
+async function ocrPages(list) {
+  if (!list.length) { status('אין עמודים סרוקים לזיהוי בקובץ הזה.', { hide: 4000 }); return; }
+  S.ocrCancel = false;
+  const pdf = S.pdf;
+  let sch;
+  try { sch = await getScheduler(); } catch (e) { console.error(e); status('לא הצלחתי לטעון את מנוע הזיהוי.', { hide: 6000 }); return; }
+  const info = await getModelInfo();
+  let done = 0;
+  const cancel = () => { S.ocrCancel = true; status('עוצר…'); };
+  status(`מזהה טקסט: 0 מתוך ${list.length} עמודים`, { progress: 0, cancel });
+  const one = async (i) => {
+    if (S.ocrCancel || S.pdf !== pdf) return;
+    const { canvas, scale } = await pageImage(i);
+    if (S.ocrCancel || S.pdf !== pdf) return;
+    const r = await sch.addJob('recognize', canvas, {}, { blocks: true, text: false });
+    const words = [];
+    for (const b of r.data.blocks || []) for (const par of b.paragraphs || []) for (const ln of par.lines || []) {
+      for (const w of ln.words || []) words.push({ t: w.text, x0: w.bbox.x0 / scale, y0: w.bbox.y0 / scale, x1: w.bbox.x1 / scale, y1: w.bbox.y1 / scale, c: Math.round(w.confidence), eol: false });
+      if (words.length) words[words.length - 1].eol = true;
+    }
+    setOcr(i, words);
+    dbPut(ocrKey(i, info.version), words);
+    done++;
+    status(`מזהה טקסט: ${done} מתוך ${list.length} עמודים`, { progress: done / list.length, cancel });
+    if (S.query) runSearch(true);
+  };
+  // תור עבודה מקבילי
+  let next = 0;
+  const workers = Array.from({ length: Math.min(3, list.length) }, async () => { while (next < list.length && !S.ocrCancel) await one(list[next++]); });
+  await Promise.all(workers);
+  status(S.ocrCancel ? `הזיהוי נעצר אחרי ${done} עמודים. מה שזוהה נשמר.` : `הזיהוי הסתיים: ${done} עמודים. אפשר לחפש בהם.`, { hide: 6000 });
+  if (S.query) runSearch(true);
+}
+function setOcr(i, words) {
+  const pieces = words.map((w, k) => ({ str: w.t, ref: k, sep: true }));
+  S.pages[i].ocr = { words, index: HS.buildIndex(pieces) };
+}
+function ocrKey(i, ver) { return `${S.fileKey}|p${i}|m${ver}|${$('optRashi').checked ? 'r' : ''}${$('optSmall').checked ? 's' : ''}`; }
+async function loadCachedOcr() {
+  const info = await getModelInfo();
+  for (let i = 0; i < S.pages.length; i++) {
+    if (!S.pages[i].scanned) continue;
+    const w = await dbGet(ocrKey(i, info.version));
+    if (w) setOcr(i, w);
+  }
+}
+
+// ---------- IndexedDB לשמירת זיהוי ----------
+let dbp = null;
+function db() {
+  if (!dbp) dbp = new Promise((res, rej) => { const r = indexedDB.open('kore-sfarim', 1); r.onupgradeneeded = () => r.result.createObjectStore('ocr'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  return dbp;
+}
+async function dbGet(k) { try { const d = await db(); return await new Promise(res => { const r = d.transaction('ocr').objectStore('ocr').get(k); r.onsuccess = () => res(r.result); r.onerror = () => res(null); }); } catch { return null; } }
+async function dbPut(k, v) { try { const d = await db(); d.transaction('ocr', 'readwrite').objectStore('ocr').put(v, k); } catch {} }
+
+// ---------- הדפסה ----------
+function doPrint() {
+  if (!S.kind) return;
+  if (S.kind === 'doc') { window.print(); return; }
+  const url = URL.createObjectURL(new Blob([S.pdfBytes], { type: 'application/pdf' }));
+  const ifr = document.createElement('iframe');
+  ifr.style.cssText = 'position:fixed;width:1px;height:1px;left:-10px;bottom:0;border:0';
+  ifr.src = url;
+  ifr.onload = () => { try { ifr.contentWindow.focus(); ifr.contentWindow.print(); } catch { window.open(url, '_blank'); } };
+  document.body.appendChild(ifr);
+  setTimeout(() => { ifr.remove(); }, 10 * 60 * 1000);
+}
+
+// ---------- עזרים ----------
+function escapeHtml(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+// ---------- חיבור הממשק ----------
+$('btnOpen').onclick = $('btnOpen2').onclick = () => $('fileInput').click();
+$('fileInput').onchange = e => { openFile(e.target.files[0]); e.target.value = ''; };
+$('btnPrint').onclick = doPrint;
+$('btnSide').onclick = () => { document.body.classList.toggle('noside'); setTimeout(() => applyZoom(S.zoomMode), 50); };
+$('btnPrev').onclick = () => goPage(currentPage() - 1);
+$('btnNext').onclick = () => goPage(currentPage() + 1);
+$('pageNum').onchange = e => goPage(+e.target.value);
+$('zoomSel').onchange = e => { if (e.target.value !== 'custom') applyZoom(e.target.value); };
+$('btnZoomIn').onclick = () => zoomStep(1);
+$('btnZoomOut').onclick = () => zoomStep(-1);
+$('main').addEventListener('scroll', () => renderVisible(), { passive: true });
+$('main').addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); zoomStep(e.deltaY < 0 ? 1 : -1); } }, { passive: false });
+window.addEventListener('resize', () => { if (S.zoomMode === 'width' || S.zoomMode === 'page') applyZoom(S.zoomMode); });
+$('q').addEventListener('input', scheduleSearch);
+$('q').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (S.query !== HS.normQuery($('q').value)) runSearch(false); else gotoResult(S.cur + (e.shiftKey ? -1 : 1)); } });
+$('optWhole').onchange = $('optPrefix').onchange = () => runSearch(false);
+$('btnResNext').onclick = () => gotoResult(S.cur + 1);
+$('btnResPrev').onclick = () => gotoResult(S.cur - 1);
+$('results').onclick = e => { const r = e.target.closest('.res'); if (r) gotoResult(+r.dataset.k); };
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 'pane-' + b.dataset.tab));
+});
+$('btnOcr').onclick = () => ocrPages(S.pages.map((p, i) => (p.scanned && !p.ocr ? i : -1)).filter(i => i >= 0));
+$('btnMenu').onclick = e => { e.stopPropagation(); const m = $('menu'); m.style.display = m.style.display === 'block' ? 'none' : 'block'; };
+document.addEventListener('click', e => { if (!e.target.closest('#menu')) $('menu').style.display = 'none'; });
+$('menu').onclick = async e => {
+  const act = e.target.dataset && e.target.dataset.act; if (!act) return;
+  $('menu').style.display = 'none';
+  if (act === 'ocrPage' && S.kind === 'pdf') ocrPages([currentPage() - 1]);
+  if (act === 'ocrAll' && S.kind === 'pdf') ocrPages(S.pages.map((p, i) => (p.scanned ? i : -1)).filter(i => i >= 0));
+  if (act === 'checkUpdate') checkUpdate(true);
+  if (act === 'howDefault') alert('כדי שקובצי PDF ייפתחו בתוכנה הזו:\n1. מתקינים אותה מהדפדפן (בכרום או אדג\': סמל ההתקנה בשורת הכתובת, או בתפריט: "התקנת קורא ספרים").\n2. ב-Windows: לוחצים לחיצה ימנית על קובץ PDF ← "פתח באמצעות" ← "בחר אפליקציה אחרת" ← "קורא ספרים" ← "תמיד".\nאותו דבר אפשר לעשות לקובצי docx.');
+  if (act === 'about') { const info = await getModelInfo(); alert(`קורא ספרים\nקריאה וחיפוש בעברית ובאנגלית בקובצי PDF ווורד.\nגרסת מודל הזיהוי: ${info.version}${info.note ? '\n' + info.note : ''}`); }
+};
+document.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && k === 'f') { e.preventDefault(); document.body.classList.remove('noside'); document.querySelector('#tabs [data-tab=search]').click(); $('q').focus(); $('q').select(); }
+  else if ((e.ctrlKey || e.metaKey) && k === 'p') { e.preventDefault(); doPrint(); }
+  else if ((e.ctrlKey || e.metaKey) && k === 'o') { e.preventDefault(); $('fileInput').click(); }
+  else if ((e.ctrlKey || e.metaKey) && (k === '=' || k === '+')) { e.preventDefault(); zoomStep(1); }
+  else if ((e.ctrlKey || e.metaKey) && k === '-') { e.preventDefault(); zoomStep(-1); }
+  else if (k === 'f3') { e.preventDefault(); gotoResult(S.cur + (e.shiftKey ? -1 : 1)); }
+  else if (document.activeElement === document.body && S.kind === 'pdf') {
+    if (k === 'pagedown') { /* ברירת מחדל */ }
+    if (k === 'home' && e.ctrlKey) goPage(1);
+    if (k === 'end' && e.ctrlKey) goPage(S.numPages);
+  }
+});
+// גרירת קובץ
+['dragenter', 'dragover'].forEach(t => document.addEventListener(t, e => { e.preventDefault(); document.body.classList.add('dragover'); }));
+['dragleave', 'drop'].forEach(t => document.addEventListener(t, e => { e.preventDefault(); if (t === 'drop' || e.target === document.documentElement) document.body.classList.remove('dragover'); }));
+document.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) openFile(f); });
+
+// פתיחה כאפליקציית ברירת מחדל (Windows: "פתח באמצעות")
+if ('launchQueue' in window) {
+  window.launchQueue.setConsumer(async params => {
+    if (params.files && params.files.length) { const f = await params.files[0].getFile(); openFile(f); }
+  });
+}
+
+// ---------- עבודה בלי אינטרנט ועדכונים ----------
+let swReg = null;
+async function initSW() {
+  if (!('serviceWorker' in navigator)) return;
+  try {
+    swReg = await navigator.serviceWorker.register('sw.js');
+    const showUpdate = w => { $('updateBar').style.display = 'block'; $('btnUpdateNow').onclick = () => { w.postMessage('skipWaiting'); }; };
+    if (swReg.waiting) showUpdate(swReg.waiting);
+    swReg.addEventListener('updatefound', () => {
+      const w = swReg.installing;
+      w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) showUpdate(w); });
+    });
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloaded) { reloaded = true; location.reload(); } });
+  } catch (e) { console.warn('sw', e); }
+}
+async function checkUpdate(manual) {
+  if (!swReg) { if (manual) alert('בדיקת עדכונים עובדת רק כשהתוכנה פתוחה מהאתר שלה.'); return; }
+  try { await swReg.update(); } catch {}
+  if (manual) setTimeout(() => { if ($('updateBar').style.display !== 'block') alert('יש לך את הגרסה האחרונה.'); }, 2500);
+}
+initSW();
+setInterval(() => checkUpdate(false), 6 * 3600 * 1000);
+getModelInfo().then(info => { if (info.langs && info.langs.includes('rashi')) $('optRashiRow').hidden = false; });
