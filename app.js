@@ -170,26 +170,73 @@ function setupObserver() {
   S.pages.forEach(p => observer.observe(p.el));
 }
 let renderQueued = false;
+// דפדוף מהיר: קודם תצוגה מהירה באיכות נמוכה, ואחרי שהדפדוף נעצר מחדדים
+let hiTimer = null;
 function renderVisible() {
   if (renderQueued) return; renderQueued = true;
   requestAnimationFrame(() => {
     renderQueued = false;
     if (S.kind !== 'pdf') return;
-    const main = $('main'), top = main.scrollTop - 800, bot = main.scrollTop + main.clientHeight + 800;
+    const main = $('main'), vTop = main.scrollTop, vBot = vTop + main.clientHeight;
+    const top = vTop - 1200, bot = vBot + 1200;
     S.pages.forEach((p, i) => {
       const t = p.el.offsetTop, b = t + p.el.offsetHeight;
-      const vis = b > top && t < bot;
-      if (vis && p.rendered !== S.scale) renderPage(i);
-      else if (!vis && p.rendered && (t > bot + 3000 || b < top - 3000)) unrenderPage(i);
+      const near = b > top && t < bot;
+      if (near && !p.low && p.rendered !== S.scale) renderLow(i);
+      else if (!near && (p.rendered || p.low) && (t > bot + 4000 || b < top - 4000)) unrenderPage(i);
     });
     $('pageNum').value = currentPage();
+    clearTimeout(hiTimer);
+    hiTimer = setTimeout(() => {
+      const vt = main.scrollTop - 300, vb = main.scrollTop + main.clientHeight + 300;
+      S.pages.forEach((p, i) => {
+        const t = p.el.offsetTop, b = t + p.el.offsetHeight;
+        const vis = b > vt && t < vb;
+        if (vis && p.rendered !== S.scale) renderPage(i);
+        else if (!vis && p.renderTask) { try { p.renderTask.cancel(); } catch {} p.renderTask = null; p.rendered = 0; }
+      });
+    }, 160);
   });
+}
+// תצוגה מהירה: ציור קטן שנמתח לגודל הדף
+const lowQueue = []; let lowBusy = false;
+function renderLow(i) {
+  const p = S.pages[i]; if (p.low || p.lowQueued) return;
+  p.lowQueued = true; lowQueue.push(i); pumpLow();
+}
+async function pumpLow() {
+  if (lowBusy) return; lowBusy = true;
+  const pdf = S.pdf;
+  while (lowQueue.length) {
+    // קודם העמוד הקרוב ביותר לעמוד הנוכחי
+    const cp = currentPage() - 1;
+    lowQueue.sort((a, b) => Math.abs(a - cp) - Math.abs(b - cp));
+    const i = lowQueue.shift(); const p = S.pages[i];
+    if (!p || S.pdf !== pdf) break;
+    p.lowQueued = false;
+    if (p.low || p.rendered === S.scale) continue;
+    try {
+      const page = await pdf.getPage(i + 1);
+      const v1 = page.getViewport({ scale: 1 });
+      const ls = Math.min(1, 420 / v1.width);
+      const vp = page.getViewport({ scale: ls });
+      const c = document.createElement('canvas'); c.width = Math.ceil(vp.width); c.height = Math.ceil(vp.height); c.className = 'lowc';
+      await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+      if (S.pdf !== pdf) break;
+      if (p.rendered !== S.scale || !p.el.querySelector('canvas:not(.lowc)')) {
+        p.el.querySelectorAll('canvas.lowc').forEach(n => n.remove());
+        p.el.insertBefore(c, p.el.firstChild);
+      }
+      p.low = true;
+    } catch (e) {}
+  }
+  lowBusy = false;
 }
 function unrenderPage(i) {
   const p = S.pages[i];
   if (p.renderTask) { try { p.renderTask.cancel(); } catch {} p.renderTask = null; }
   p.el.querySelectorAll('canvas,.textLayer,.hlLayer').forEach(n => n.remove());
-  p.rendered = 0;
+  p.rendered = 0; p.low = false;
 }
 async function renderPage(i) {
   const p = S.pages[i];
@@ -214,7 +261,7 @@ async function renderPage(i) {
   p.renderTask = task;
   try { await task.promise; } catch (e) { return; }
   if (p.rendered !== scale) return;
-  p.el.querySelectorAll('canvas,.textLayer,.hlLayer').forEach(n => n.remove());
+  p.el.querySelectorAll('canvas:not(.lowc),.textLayer,.hlLayer').forEach(n => n.remove());
   p.el.appendChild(canvas);
   // שכבת טקסט לבחירה והעתקה
   try {
