@@ -301,6 +301,30 @@ function fixReversed(t) {
   if (FINAL_START.test(t) && !FINAL_END.test(t)) return [...t].reverse().join('');
   return t;
 }
+function orderText(items) {
+  if (!items.length) return '';
+  items.sort((a, b) => a.pg - b.pg || a.top - b.top);
+  const lines = [];
+  for (const it of items) {
+    const ln = lines[lines.length - 1];
+    if (ln && ln.pg === it.pg && Math.abs(it.top - ln.top) < Math.max(ln.h, it.h) * 0.5) ln.items.push(it);
+    else lines.push({ pg: it.pg, top: it.top, h: it.h, items: [it] });
+  }
+  return lines.map(ln => {
+    const txt = ln.items.map(x => x.t).join('');
+    const rtl = (txt.match(HEB) || []).length > txt.replace(/\s/g, '').length * 0.3;
+    ln.items.sort((a, b) => rtl ? b.r - a.r : a.l - b.l);
+    let s2 = '', prev = null;
+    for (const it of ln.items) {
+      if (prev) {
+        const gap = rtl ? prev.l - it.r : it.l - prev.r;
+        if (gap > it.h * 0.2 && !/\s$/.test(s2) && !/^\s/.test(it.t)) s2 += ' ';
+      }
+      s2 += rtl ? fixReversed(it.t) : it.t; prev = it;
+    }
+    return s2.replace(/\s+/g, ' ').trim();
+  }).filter(Boolean).join('\n');
+}
 document.addEventListener('copy', e => {
   const sel = window.getSelection(); if (!sel || sel.isCollapsed || !sel.rangeCount) return;
   const range = sel.getRangeAt(0);
@@ -317,28 +341,7 @@ document.addEventListener('copy', e => {
     const r = sp.getBoundingClientRect(), pg = sp.closest('.page');
     items.push({ t, l: r.left, r: r.right, top: r.top + window.scrollY + (pg ? pg.offsetTop : 0), h: r.height || 10, pg: pg ? pg.offsetTop : 0 });
   }
-  if (!items.length) return;
-  items.sort((a, b) => a.pg - b.pg || a.top - b.top);
-  const lines = [];
-  for (const it of items) {
-    const ln = lines[lines.length - 1];
-    if (ln && ln.pg === it.pg && Math.abs(it.top - ln.top) < Math.max(ln.h, it.h) * 0.5) ln.items.push(it);
-    else lines.push({ pg: it.pg, top: it.top, h: it.h, items: [it] });
-  }
-  const out = lines.map(ln => {
-    const txt = ln.items.map(x => x.t).join('');
-    const rtl = (txt.match(HEB) || []).length > txt.replace(/\s/g, '').length * 0.3;
-    ln.items.sort((a, b) => rtl ? b.r - a.r : a.l - b.l);
-    let s2 = '', prev = null;
-    for (const it of ln.items) {
-      if (prev) {
-        const gap = rtl ? prev.l - it.r : it.l - prev.r;
-        if (gap > it.h * 0.2 && !/\s$/.test(s2) && !/^\s/.test(it.t)) s2 += ' ';
-      }
-      s2 += rtl ? fixReversed(it.t) : it.t; prev = it;
-    }
-    return s2.replace(/\s+/g, ' ').trim();
-  }).filter(Boolean).join('\n');
+  const out = orderText(items);
   if (!out) return;
   e.clipboardData.setData('text/plain', out);
   e.preventDefault();
@@ -461,7 +464,7 @@ function runSearch(keepCur) {
   const raw = $('q').value;
   const q = HS.normQuery(raw);
   S.query = q;
-  const opts = { wholeWord: $('optWhole').checked, prefixes: $('optPrefix').checked && !$('optWhole').checked };
+  const opts = { wholeWord: $('optWhole').checked, prefixes: $('optPrefix').checked && !$('optWhole').checked, skip: $('optSkip').checked ? +$('optSkipN').value : 0 };
   const prevCur = S.results[S.cur];
   S.results = [];
   if (!q) { renderResults(); clearAllHighlights(); return; }
@@ -568,6 +571,73 @@ function drawHighlights(i) {
   });
 }
 
+// ---------- בחירת קטע: העתקה כטקסט או כתמונה ----------
+let regionMode = false, regionSel = null;
+function setRegionMode(on) { regionMode = on; $('btnRegion').classList.toggle('on', on); document.body.classList.toggle('regionMode', on); if (!on) hideRegionMenu(); }
+function hideRegionMenu() { $('regionMenu').style.display = 'none'; if (regionSel) { regionSel.box.remove(); regionSel = null; } }
+$('pages').addEventListener('mousedown', e => {
+  if (e.button !== 0 || !(regionMode || e.altKey)) return;
+  const pg = e.target.closest('.page'); if (!pg) return;
+  e.preventDefault(); hideRegionMenu();
+  const pr = pg.getBoundingClientRect(), x0 = e.clientX - pr.left, y0 = e.clientY - pr.top;
+  const box = document.createElement('div'); box.className = 'regionBox'; pg.appendChild(box);
+  regionSel = { pg, box, x0, y0, x1: x0, y1: y0 };
+  const move = ev => {
+    const r = pg.getBoundingClientRect();
+    regionSel.x1 = Math.max(0, Math.min(r.width, ev.clientX - r.left)); regionSel.y1 = Math.max(0, Math.min(r.height, ev.clientY - r.top));
+    const L = Math.min(regionSel.x0, regionSel.x1), T = Math.min(regionSel.y0, regionSel.y1);
+    box.style.cssText = `left:${L}px;top:${T}px;width:${Math.abs(regionSel.x1 - regionSel.x0)}px;height:${Math.abs(regionSel.y1 - regionSel.y0)}px`;
+  };
+  const up = ev => {
+    document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up);
+    if (Math.abs(regionSel.x1 - regionSel.x0) < 6 || Math.abs(regionSel.y1 - regionSel.y0) < 6) { hideRegionMenu(); return; }
+    const m = $('regionMenu'); m.style.display = 'block';
+    m.style.left = Math.min(window.innerWidth - 190, ev.clientX + 6) + 'px'; m.style.top = Math.min(window.innerHeight - 110, ev.clientY + 6) + 'px';
+  };
+  document.addEventListener('mousemove', move); document.addEventListener('mouseup', up);
+});
+function regionRect() { const r = regionSel; return { L: Math.min(r.x0, r.x1), T: Math.min(r.y0, r.y1), R: Math.max(r.x0, r.x1), B: Math.max(r.y0, r.y1) }; }
+async function regionCopyText() {
+  const { pg } = regionSel, q = regionRect(), pr = pg.getBoundingClientRect(), items = [];
+  for (const sp of pg.querySelectorAll('.textLayer span, .ocrLayer span')) {
+    if (sp.querySelector('span') || !sp.textContent.trim()) continue;
+    const r = sp.getBoundingClientRect(), cx = (r.left + r.right) / 2 - pr.left, cy = (r.top + r.bottom) / 2 - pr.top;
+    if (cx >= q.L && cx <= q.R && cy >= q.T && cy <= q.B) items.push({ t: sp.textContent, l: r.left, r: r.right, top: r.top, h: r.height || 10, pg: 0 });
+  }
+  const txt = orderText(items);
+  hideRegionMenu();
+  if (!txt) { status('לא נמצא טקסט בקטע. בדף סרוק צריך קודם להריץ זיהוי טקסט.', { hide: 6000 }); return; }
+  try { await navigator.clipboard.writeText(txt); status('הטקסט הועתק.', { hide: 2500 }); } catch { status('הדפדפן לא אישר העתקה.', { hide: 4000 }); }
+}
+async function regionCopyImage() {
+  const { pg } = regionSel, q = regionRect();
+  const cv = pg.querySelector('canvas:not(.lowc)') || pg.querySelector('canvas.lowc');
+  hideRegionMenu();
+  if (!cv) { status('הדף עוד לא מוצג.', { hide: 3000 }); return; }
+  const k = cv.width / pg.clientWidth, w = Math.round((q.R - q.L) * k), h = Math.round((q.B - q.T) * k);
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  c.getContext('2d').drawImage(cv, Math.round(q.L * k), Math.round(q.T * k), w, h, 0, 0, w, h);
+  try {
+    const blob = await new Promise(r => c.toBlob(r, 'image/png'));
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+    status('התמונה הועתקה. אפשר להדביק בוורד, בוואטסאפ ובכל מקום.', { hide: 3500 });
+  } catch { status('הדפדפן לא אישר העתקת תמונה.', { hide: 4000 }); }
+}
+$('btnRegion').onclick = () => setRegionMode(!regionMode);
+$('regionMenu').onclick = e => { const b = e.target.closest('[data-ract]'); if (!b) return; if (b.dataset.ract === 'text') regionCopyText(); else if (b.dataset.ract === 'img') regionCopyImage(); else hideRegionMenu(); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { hideRegionMenu(); setRegionMode(false); } });
+
+// ---------- בהירות רקע הדף ----------
+function applyBg() {
+  const mode = $('optBg').value, br = +$('optBright').value;
+  const f = { '': '', warm: 'sepia(.35) ', night: 'invert(1) hue-rotate(180deg) ' }[mode] || '';
+  document.documentElement.style.setProperty('--pageFilter', (f + (br !== 100 ? `brightness(${br / 100})` : '')).trim() || 'none');
+  document.body.classList.toggle('nightDoc', mode === 'night');
+  localStorage.setItem('bgMode', mode); localStorage.setItem('bgBright', br);
+}
+$('optBg').value = localStorage.getItem('bgMode') || ''; $('optBright').value = localStorage.getItem('bgBright') || 100;
+$('optBg').onchange = applyBg; $('optBright').oninput = applyBg; applyBg();
+
 // ---------- וורד וטקסט ----------
 async function openDocx(file) {
   S.kind = 'doc';
@@ -649,7 +719,7 @@ function markDoc() {
   doc.querySelectorAll('mark').forEach(m => m.replaceWith(...m.childNodes));
   doc.normalize();
   buildDocIndex();
-  const opts = { wholeWord: $('optWhole').checked, prefixes: $('optPrefix').checked && !$('optWhole').checked };
+  const opts = { wholeWord: $('optWhole').checked, prefixes: $('optPrefix').checked && !$('optWhole').checked, skip: $('optSkip').checked ? +$('optSkipN').value : 0 };
   const ms = S.query ? HS.findAll(S.docIndex, S.query, opts) : [];
   S.results = ms.map(m => ({ page: 0, src: 'doc', m }));
   // מסמנים מהסוף להתחלה כדי לא לקלקל מיקומים
@@ -701,13 +771,13 @@ let ocrScheduler = null, ocrLangsKey = '';
 async function getModelInfo() {
   if (S.modelVer) return S.modelVer;
   try { S.modelVer = await (await fetch('models/version.json', { cache: 'no-cache' })).json(); }
-  catch { S.modelVer = { version: 1, path: 'models/v1', langs: ['heb', 'eng'] }; }
+  catch { S.modelVer = { version: 3, path: 'models/v3', langs: ['heb', 'eng', 'rashi'] }; }
   return S.modelVer;
 }
 async function getScheduler() {
   const info = await getModelInfo();
-  const useRashi = $('optRashi').checked && info.langs.includes('rashi');
-  const langs = ['heb', ...(useRashi ? ['rashi'] : []), 'eng'].join('+');
+  const mode = info.langs.includes('rashi') ? $('optRashi').value : '';
+  const langs = mode === 'rashi' ? 'rashi' : mode === 'mix' ? 'rashi+heb+eng' : 'heb+eng';
   const key = langs + '|' + info.version;
   if (ocrScheduler && ocrLangsKey === key) return ocrScheduler;
   if (ocrScheduler) { await ocrScheduler.terminate(); ocrScheduler = null; }
@@ -801,7 +871,7 @@ function setOcr(i, words) {
   S.pages[i].ocr = { words, index: HS.buildIndex(pieces) };
   addOcrLayer(i);
 }
-function ocrKey(i, ver) { return `${S.fileKey}|p${i}|m${ver}|${$('optRashi').checked ? 'r' : ''}${$('optSmall').checked ? 's' : ''}`; }
+function ocrKey(i, ver) { return `${S.fileKey}|p${i}|m${ver}|${$('optRashi').value}${$('optSmall').checked ? 's' : ''}`; }
 async function loadCachedOcr() {
   const info = await getModelInfo();
   for (let i = 0; i < S.pages.length; i++) {
@@ -965,6 +1035,9 @@ window.addEventListener('resize', () => {
 })();
 $('q').addEventListener('input', () => { if (!$('q').value.trim()) runSearch(false); });
 $('q').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (S.query !== HS.normQuery($('q').value)) runSearch(false); else gotoResult(S.cur + (e.shiftKey ? -1 : 1)); } });
+$('btnSearchClear').onclick = () => { $('q').value = ''; runSearch(false); $('q').focus(); };
+$('q').addEventListener('focus', () => $('q').select());
+$('optSkip').onchange = $('optSkipN').onchange = () => { if (S.query) runSearch(false); };
 $('btnSearchGo').onclick = () => { if (S.query !== HS.normQuery($('q').value)) runSearch(false); else gotoResult(S.cur + 1); };
 $('optWhole').onchange = $('optPrefix').onchange = () => runSearch(false);
 $('btnResNext').onclick = () => gotoResult(S.cur + 1);
@@ -1056,3 +1129,5 @@ async function checkUpdate(manual) {
 initSW();
 setInterval(() => checkUpdate(false), 6 * 3600 * 1000);
 getModelInfo().then(info => { if (info.langs && info.langs.includes('rashi')) $('optRashiRow').hidden = false; });
+$('optRashi').value = localStorage.getItem('rashiMode') || '';
+$('optRashi').onchange = () => { localStorage.setItem('rashiMode', $('optRashi').value); };

@@ -57,10 +57,40 @@
   function isWordChar(c) { return !!c && /[\p{L}\p{N}]/u.test(c); }
 
   // חיפוש בתוך אינדקס אחד. מחזיר [{start,end}]
+  // חיפוש עם דילוג מילים: מילות החיפוש לפי הסדר, ובין כל שתיים עד N מילים אחרות
+  function tokens(index) {
+    if (index.toks) return index.toks;
+    const s = index.norm, toks = []; let i = 0;
+    while (i < s.length) {
+      while (i < s.length && !isWordChar(s[i])) i++;
+      const st = i; while (i < s.length && isWordChar(s[i])) i++;
+      if (i > st) toks.push({ s: st, e: i, w: s.slice(st, i) });
+    }
+    return (index.toks = toks);
+  }
+  function wordMatch(w, q, opts) {
+    if (opts.wholeWord) return w === q;
+    if (opts.prefixes) { for (let k = 0; k <= 3 && k < w.length; k++) { if (w.slice(k) === q || (k === 0 && w.startsWith(q))) return true; if (!'והבכלמש'.includes(w[k])) break; } return false; }
+    return w.includes(q);
+  }
+  function findSkip(index, words, opts) {
+    const toks = tokens(index), res = [], N = opts.skip;
+    for (let i = 0; i < toks.length; i++) {
+      if (!wordMatch(toks[i].w, words[0], opts)) continue;
+      let j = i, ok = true;
+      for (let k = 1; k < words.length && ok; k++) {
+        ok = false;
+        for (let m = j + 1; m <= j + N + 1 && m < toks.length; m++) if (wordMatch(toks[m].w, words[k], opts)) { j = m; ok = true; break; }
+      }
+      if (ok) res.push({ start: toks[i].s, end: toks[j].e });
+    }
+    return res;
+  }
   function findAll(index, q, opts) {
     opts = opts || {};
     const res = [];
     if (!q) return res;
+    if (opts.skip > 0 && q.includes(' ')) return findSkip(index, q.split(' ').filter(Boolean), opts);
     const variants = [q];
     // בקבצים מסוימים העברית שמורה הפוך. מחפשים גם את המילה הפוכה.
     if (opts.reversed !== false && /[\u05d0-\u05ea]/.test(q) && q.replace(/ /g, '').length >= 4) {

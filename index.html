@@ -31,7 +31,16 @@
   #tabs button.on { border-bottom-color:var(--bar); font-weight:600; }
   .pane { flex:1; overflow:auto; display:none; }
   .pane.on { display:block; }
-  #searchBox { padding:10px; border-bottom:1px solid #ddd; background:#fff; }
+  #searchBox { padding:10px; border-bottom:1px solid #ddd; background:#fff; position:sticky; top:0; z-index:3; }
+  .regionBox { position:absolute; border:2px dashed #1a5fd0; background:rgba(26,95,208,.12); z-index:6; pointer-events:none; }
+  body.regionMode #pages .page { cursor:crosshair; }
+  body.regionMode .textLayer, body.regionMode .ocrLayer { pointer-events:none; }
+  #regionMenu { position:fixed; display:none; background:#fff; border-radius:8px; box-shadow:0 4px 18px rgba(0,0,0,.3); z-index:45; padding:6px 0; min-width:180px; }
+  #regionMenu button { display:block; width:100%; text-align:right; border:0; background:none; padding:9px 16px; font:inherit; font-size:14px; cursor:pointer; }
+  #regionMenu button:hover { background:#eef2f8; }
+  .tb.on { background:rgba(255,255,255,.3); }
+  #pages .page canvas { filter:var(--pageFilter, none); }
+  body.nightDoc #doc { background:#1e1e1e; color:#ddd; }
   #q { width:100%; font-size:16px; padding:7px 9px; border:1px solid #aab; border-radius:6px; }
   #searchOpts { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:7px; font-size:13px; color:#444; }
   #searchNav { display:flex; align-items:center; gap:6px; margin-top:8px; font-size:13px; }
@@ -98,6 +107,7 @@
   <button class="tb" id="btnSide" title="הצגת או הסתרת חלונית הצד">☰</button>
   <button class="tb" id="btnOpen" title="פתיחת קובץ (Ctrl+O)">📂 פתיחה</button>
   <button class="tb" id="btnPrint" title="הדפסה (Ctrl+P)" disabled>🖨 הדפסה</button>
+  <button class="tb" id="btnRegion" title="בחירת קטע להעתקה כטקסט או כתמונה (או Alt וגרירה)">✂️ בחירת קטע</button>
   <button class="tb" id="btnShare" title="שיתוף הקובץ (וואטסאפ, מייל ועוד)" disabled>📤 שיתוף</button>
   <div class="sep"></div>
   <div id="pageBox">
@@ -122,6 +132,7 @@
 </div>
 <div id="updateBar">יש גרסה חדשה של התוכנה. <button id="btnUpdateNow">עדכון עכשיו</button></div>
 <div id="openMenu"></div>
+<div id="regionMenu"><button data-ract="text">📝 העתק כטקסט</button><button data-ract="img">🖼️ העתק כתמונה</button><button data-ract="x">ביטול</button></div>
 <div id="shareMenu" style="position:fixed;top:48px;background:#fff;color:#222;border-radius:8px;box-shadow:0 4px 18px rgba(0,0,0,.3);z-index:40;display:none;min-width:200px;padding:6px 0">
   <button data-sact="send" style="display:block;width:100%;text-align:right;border:0;background:none;padding:10px 16px;font:inherit;font-size:15px;cursor:pointer">📤 שליחה (וואטסאפ, מייל ועוד)</button>
   <button data-sact="print" style="display:block;width:100%;text-align:right;border:0;background:none;padding:10px 16px;font:inherit;font-size:15px;cursor:pointer">🖨 הדפסה</button>
@@ -129,8 +140,10 @@
 <div id="menu">
   <button data-act="ocrPage">זיהוי טקסט בעמוד הנוכחי</button>
   <button data-act="ocrAll">זיהוי טקסט בכל העמודים הסרוקים</button>
+  <label>רקע הדף: <select id="optBg"><option value="">רגיל</option><option value="warm">חם, נעים לעיניים</option><option value="night">לילה, רקע כהה</option></select></label>
+  <label>בהירות: <input type="range" id="optBright" min="50" max="100" step="5" value="100" style="width:120px;vertical-align:middle"></label>
   <label><input type="checkbox" id="optSmall"> אותיות קטנות (זיהוי איטי ומדויק יותר)</label>
-  <label id="optRashiRow" hidden><input type="checkbox" id="optRashi" checked> לזהות גם כתב רש"י</label>
+  <label id="optRashiRow" hidden>סוג הכתב בסריקה: <select id="optRashi"><option value="">כתב מרובע רגיל</option><option value="mix">מעורב, מרובע ורש"י</option><option value="rashi">כתב רש"י בלבד</option></select></label>
   <div class="msep"></div>
   <button data-act="checkUpdate">בדיקת עדכונים</button>
   <button data-act="howDefault">⚙️ הגדרות פתיחה לפי סוג קובץ</button>
@@ -141,10 +154,11 @@
   <div id="tabs"><button data-tab="search" class="on">חיפוש</button><button data-tab="outline">כותרות</button></div>
   <div class="pane on" id="pane-search">
     <div id="searchBox">
-      <div style="display:flex;gap:6px"><input id="q" placeholder="מילה לחיפוש, ואז Enter" autocomplete="off" style="flex:1"><button id="btnSearchGo" style="border:0;border-radius:6px;background:var(--bar);color:#fff;padding:0 14px;font:inherit;cursor:pointer">חיפוש</button></div>
+      <div style="display:flex;gap:6px"><input id="q" placeholder="מילה לחיפוש, ואז Enter" autocomplete="off" style="flex:1"><button id="btnSearchGo" style="border:0;border-radius:6px;background:var(--bar);color:#fff;padding:0 14px;font:inherit;cursor:pointer">חיפוש</button><button id="btnSearchClear" title="סגירת החיפוש והתחלת חיפוש חדש" style="border:1px solid #bbb;border-radius:6px;background:#fff;padding:0 10px;font:inherit;cursor:pointer">✕</button></div>
       <div id="searchOpts">
         <label><input type="checkbox" id="optWhole"> מילה שלמה בלבד</label>
         <label><input type="checkbox" id="optPrefix" checked> כולל אותיות שימוש (ו, ה, ב, כ, ל, מ, ש)</label>
+        <label><input type="checkbox" id="optSkip"> דילוג מילים: עד <select id="optSkipN"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option></select> מילים בין מילות החיפוש</label>
       </div>
       <div id="searchNav"><span id="searchInfo"></span><button id="btnResPrev" title="תוצאה קודמת">▲</button><button id="btnResNext" title="תוצאה הבאה">▼</button></div>
     </div>

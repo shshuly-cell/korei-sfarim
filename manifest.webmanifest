@@ -31,8 +31,18 @@
       },
       "icons": [
         {
-          "src": "icon-192.png",
-          "sizes": "192x192",
+          "src": "file-pdf-256.png",
+          "sizes": "256x256",
+          "type": "image/png"
+        },
+        {
+          "src": "file-pdf-64.png",
+          "sizes": "64x64",
+          "type": "image/png"
+        },
+        {
+          "src": "file-pdf-32.png",
+          "sizes": "32x32",
           "type": "image/png"
         }
       ],
