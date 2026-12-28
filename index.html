@@ -58,6 +58,9 @@
   .textLayer { position:absolute; inset:0; overflow:hidden; line-height:1; text-align:initial; opacity:1; forced-color-adjust:none; transform-origin:0 0; z-index:2; }
   .textLayer span, .textLayer br { color:transparent; position:absolute; white-space:pre; cursor:text; transform-origin:0% 0%; }
   .textLayer ::selection { background:rgba(0,90,255,.3); }
+  .ocrLayer { position:absolute; inset:0; z-index:2; }
+  .ocrLayer span { position:absolute; color:transparent; white-space:pre; overflow:hidden; cursor:text; direction:rtl; text-align:justify; }
+  .ocrLayer span::selection { background:rgba(0,90,255,.3); }
   .textLayer .endOfContent { display:block; position:absolute; inset:100% 0 0; z-index:-1; cursor:default; user-select:none; }
   #doc { background:#fff; margin:16px auto 40px; padding:56px 64px; box-shadow:0 1px 4px rgba(0,0,0,.25); max-width:900px; font-size:17px; line-height:1.65; transform-origin:top center; }
   #doc img { max-width:100%; }
@@ -70,6 +73,11 @@
   #status { position:fixed; bottom:10px; left:10px; background:#263646; color:#fff; padding:8px 12px; border-radius:8px; font-size:13px; z-index:30; display:none; max-width:420px; }
   #status button { margin-inline-start:8px; font:inherit; font-size:12px; border:0; border-radius:4px; padding:2px 8px; cursor:pointer; }
   #status .bar { height:4px; background:#ffffff30; border-radius:2px; margin-top:6px; overflow:hidden; } #status .bar div { height:100%; background:#7fc0ff; width:0; }
+  #openMenu { position:fixed; top:48px; background:#fff; color:#222; border-radius:8px; box-shadow:0 4px 18px rgba(0,0,0,.3); z-index:40; display:none; min-width:260px; max-width:420px; padding:6px 0; }
+  #openMenu button { display:block; width:100%; text-align:right; border:0; background:none; padding:9px 16px; font:inherit; font-size:14px; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #openMenu button:hover { background:#eef2f8; }
+  #openMenu .msep { height:1px; background:#e3e5e8; margin:4px 0; }
+  #openMenu .mh { padding:4px 16px; font-size:12px; color:#778; }
   #menu { position:fixed; top:48px; left:8px; background:#fff; color:#222; border-radius:8px; box-shadow:0 4px 18px rgba(0,0,0,.3); z-index:40; display:none; min-width:260px; padding:6px 0; }
   #menu button { display:block; width:100%; text-align:right; border:0; background:none; padding:9px 16px; font:inherit; font-size:14px; cursor:pointer; }
   #menu button:hover { background:#eef2f8; }
@@ -78,7 +86,7 @@
   #updateBar { position:fixed; top:48px; left:0; right:0; background:#fff4c2; color:#333; text-align:center; padding:8px; z-index:25; display:none; font-size:14px; }
   #updateBar button { font:inherit; margin-inline-start:10px; padding:3px 12px; border-radius:5px; border:1px solid #a88; background:#fff; cursor:pointer; }
   @media print {
-    #top, #side, #status, #menu, #shareMenu, #updateBar { display:none !important; }
+    #top, #side, #status, #menu, #shareMenu, #openMenu, #updateBar { display:none !important; }
     #main { position:static; overflow:visible; }
     #doc { box-shadow:none; margin:0; padding:0; max-width:none; transform:none !important; }
     body { background:#fff; }
@@ -113,6 +121,7 @@
   <button class="tb" id="btnMenu" title="עוד">⋮</button>
 </div>
 <div id="updateBar">יש גרסה חדשה של התוכנה. <button id="btnUpdateNow">עדכון עכשיו</button></div>
+<div id="openMenu"></div>
 <div id="shareMenu" style="position:fixed;top:48px;background:#fff;color:#222;border-radius:8px;box-shadow:0 4px 18px rgba(0,0,0,.3);z-index:40;display:none;min-width:200px;padding:6px 0">
   <button data-sact="send" style="display:block;width:100%;text-align:right;border:0;background:none;padding:10px 16px;font:inherit;font-size:15px;cursor:pointer">📤 שליחה (וואטסאפ, מייל ועוד)</button>
   <button data-sact="print" style="display:block;width:100%;text-align:right;border:0;background:none;padding:10px 16px;font:inherit;font-size:15px;cursor:pointer">🖨 הדפסה</button>
@@ -124,7 +133,7 @@
   <label id="optRashiRow" hidden><input type="checkbox" id="optRashi" checked> לזהות גם כתב רש"י</label>
   <div class="msep"></div>
   <button data-act="checkUpdate">בדיקת עדכונים</button>
-  <button data-act="howDefault">איך לפתוח קבצים בתוכנה הזו כברירת מחדל</button>
+  <button data-act="howDefault">⚙️ הגדרות פתיחה לפי סוג קובץ</button>
   <button data-act="about">אודות</button>
 </div>
 <div id="side">
@@ -132,7 +141,7 @@
   <div id="tabs"><button data-tab="search" class="on">חיפוש</button><button data-tab="outline">כותרות</button></div>
   <div class="pane on" id="pane-search">
     <div id="searchBox">
-      <input id="q" placeholder="חיפוש במסמך… (Ctrl+F)" autocomplete="off">
+      <div style="display:flex;gap:6px"><input id="q" placeholder="מילה לחיפוש, ואז Enter" autocomplete="off" style="flex:1"><button id="btnSearchGo" style="border:0;border-radius:6px;background:var(--bar);color:#fff;padding:0 14px;font:inherit;cursor:pointer">חיפוש</button></div>
       <div id="searchOpts">
         <label><input type="checkbox" id="optWhole"> מילה שלמה בלבד</label>
         <label><input type="checkbox" id="optPrefix" checked> כולל אותיות שימוש (ו, ה, ב, כ, ל, מ, ש)</label>

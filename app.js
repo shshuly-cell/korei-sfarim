@@ -272,10 +272,77 @@ async function renderPage(i) {
     const layer = new pdfjsLib.TextLayer({ textContentSource: tc, container: tl, viewport });
     await layer.render();
   } catch (e) { /* לא חיוני */ }
+  addOcrLayer(i);
   const hl = document.createElement('div'); hl.className = 'hlLayer'; p.el.appendChild(hl);
   p.renderTask = null;
   drawHighlights(i);
 }
+// שכבת טקסט שקופה מעל דף סרוק, כדי שאפשר יהיה לסמן ולהעתיק את מה שזוהה
+function addOcrLayer(i) {
+  const p = S.pages[i];
+  p.el.querySelectorAll('.ocrLayer').forEach(n => n.remove());
+  if (!p.ocr || !p.ocr.words.length || !p.rendered) return;
+  const sc = S.scale, L = document.createElement('div'); L.className = 'ocrLayer';
+  for (const w of p.ocr.words) {
+    const sp = document.createElement('span');
+    const h = (w.y1 - w.y0) * sc;
+    sp.textContent = w.t + (w.eol ? '' : ' ');
+    sp.style.cssText = `left:${w.x0 * sc}px;top:${w.y0 * sc}px;width:${(w.x1 - w.x0) * sc}px;height:${h}px;font-size:${h * 0.85}px;line-height:${h}px`;
+    L.appendChild(sp);
+  }
+  const hl = p.el.querySelector('.hlLayer');
+  p.el.insertBefore(L, hl || null);
+}
+
+// ---------- העתקה בסדר הנכון ----------
+const HEB = /[\u0590-\u05FF]/g, FINAL_START = /(^|\s)[םןץףך][\u05D0-\u05EA]/, FINAL_END = /[םןץףך](\s|$)/;
+function fixReversed(t) {
+  // טקסט עברי שנשמר בקובץ הפוך: אות סופית בתחילת מילה ולא בסופה
+  if (FINAL_START.test(t) && !FINAL_END.test(t)) return [...t].reverse().join('');
+  return t;
+}
+document.addEventListener('copy', e => {
+  const sel = window.getSelection(); if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+  const range = sel.getRangeAt(0);
+  const pagesEl = $('pages'); if (!pagesEl.contains(range.commonAncestorContainer)) return;
+  const spans = [...pagesEl.querySelectorAll('.textLayer span, .ocrLayer span')].filter(sp => !sp.querySelector('span') && range.intersectsNode(sp));
+  if (!spans.length) return;
+  const items = [];
+  for (const sp of spans) {
+    let t = sp.textContent;
+    const tn = sp.firstChild;
+    if (tn && range.endContainer === tn) t = t.slice(0, range.endOffset);
+    if (tn && range.startContainer === tn) t = t.slice(range.startOffset);
+    if (!t.trim()) continue;
+    const r = sp.getBoundingClientRect(), pg = sp.closest('.page');
+    items.push({ t, l: r.left, r: r.right, top: r.top + window.scrollY + (pg ? pg.offsetTop : 0), h: r.height || 10, pg: pg ? pg.offsetTop : 0 });
+  }
+  if (!items.length) return;
+  items.sort((a, b) => a.pg - b.pg || a.top - b.top);
+  const lines = [];
+  for (const it of items) {
+    const ln = lines[lines.length - 1];
+    if (ln && ln.pg === it.pg && Math.abs(it.top - ln.top) < Math.max(ln.h, it.h) * 0.5) ln.items.push(it);
+    else lines.push({ pg: it.pg, top: it.top, h: it.h, items: [it] });
+  }
+  const out = lines.map(ln => {
+    const txt = ln.items.map(x => x.t).join('');
+    const rtl = (txt.match(HEB) || []).length > txt.replace(/\s/g, '').length * 0.3;
+    ln.items.sort((a, b) => rtl ? b.r - a.r : a.l - b.l);
+    let s2 = '', prev = null;
+    for (const it of ln.items) {
+      if (prev) {
+        const gap = rtl ? prev.l - it.r : it.l - prev.r;
+        if (gap > it.h * 0.2 && !/\s$/.test(s2) && !/^\s/.test(it.t)) s2 += ' ';
+      }
+      s2 += rtl ? fixReversed(it.t) : it.t; prev = it;
+    }
+    return s2.replace(/\s+/g, ' ').trim();
+  }).filter(Boolean).join('\n');
+  if (!out) return;
+  e.clipboardData.setData('text/plain', out);
+  e.preventDefault();
+});
 
 // ---------- כותרות ----------
 async function loadOutline() {
@@ -732,6 +799,7 @@ async function ocrPages(list) {
 function setOcr(i, words) {
   const pieces = words.map((w, k) => ({ str: w.t, ref: k, sep: true }));
   S.pages[i].ocr = { words, index: HS.buildIndex(pieces) };
+  addOcrLayer(i);
 }
 function ocrKey(i, ver) { return `${S.fileKey}|p${i}|m${ver}|${$('optRashi').checked ? 'r' : ''}${$('optSmall').checked ? 's' : ''}`; }
 async function loadCachedOcr() {
@@ -746,7 +814,7 @@ async function loadCachedOcr() {
 // ---------- IndexedDB לשמירת זיהוי ----------
 let dbp = null;
 function db() {
-  if (!dbp) dbp = new Promise((res, rej) => { const r = indexedDB.open('kore-sfarim', 1); r.onupgradeneeded = () => r.result.createObjectStore('ocr'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  if (!dbp) dbp = new Promise((res, rej) => { const r = indexedDB.open('kore-sfarim', 2); r.onupgradeneeded = () => { const d = r.result; if (!d.objectStoreNames.contains('ocr')) d.createObjectStore('ocr'); if (!d.objectStoreNames.contains('recent')) d.createObjectStore('recent'); }; r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   return dbp;
 }
 async function dbGet(k) { try { const d = await db(); return await new Promise(res => { const r = d.transaction('ocr').objectStore('ocr').get(k); r.onsuccess = () => res(r.result); r.onerror = () => res(null); }); } catch { return null; } }
@@ -763,6 +831,43 @@ function doPrint() {
   ifr.onload = () => { try { ifr.contentWindow.focus(); ifr.contentWindow.print(); } catch { window.open(url, '_blank'); } };
   document.body.appendChild(ifr);
   setTimeout(() => { ifr.remove(); }, 10 * 60 * 1000);
+}
+
+// ---------- קבצים אחרונים ----------
+async function recentList() { try { const d = await db(); return await new Promise(res => { const r = d.transaction('recent').objectStore('recent').get('list'); r.onsuccess = () => res(r.result || []); r.onerror = () => res([]); }); } catch { return []; } }
+async function recentSave(list) { try { const d = await db(); d.transaction('recent', 'readwrite').objectStore('recent').put(list, 'list'); } catch {} }
+async function addRecent(handle) {
+  if (!handle) return;
+  let list = await recentList();
+  const keep = [];
+  for (const it of list) { try { if (!(await it.handle.isSameEntry(handle))) keep.push(it); } catch { keep.push(it); } }
+  keep.unshift({ name: handle.name, handle, at: Date.now() });
+  await recentSave(keep.slice(0, 10));
+}
+const PICK_TYPES = [{ description: 'PDF, וורד וטקסט', accept: { 'application/pdf': ['.pdf'], 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'], 'text/plain': ['.txt'] } }];
+async function pickAndOpen() {
+  if (window.showOpenFilePicker) {
+    try { const [h] = await window.showOpenFilePicker({ types: PICK_TYPES, multiple: false }); await addRecent(h); openFile(await h.getFile()); }
+    catch (e) { if (e && e.name !== 'AbortError') $('fileInput').click(); }
+  } else $('fileInput').click();
+}
+async function openRecent(i) {
+  const list = await recentList(); const it = list[i]; if (!it) return;
+  try {
+    let perm = await it.handle.queryPermission({ mode: 'read' });
+    if (perm !== 'granted') perm = await it.handle.requestPermission({ mode: 'read' });
+    if (perm !== 'granted') return;
+    await addRecent(it.handle);
+    openFile(await it.handle.getFile());
+  } catch (e) { status('לא הצלחתי לפתוח את הקובץ. ייתכן שהוא הועבר או נמחק.', { hide: 6000 }); }
+}
+async function showOpenMenu() {
+  const m = $('openMenu'), r = $('btnOpen').getBoundingClientRect();
+  m.style.right = Math.max(4, window.innerWidth - r.right) + 'px';
+  const list = window.showOpenFilePicker ? await recentList() : [];
+  m.innerHTML = '<button data-oi="pick">📂 פתיחת קובץ…</button>' +
+    (list.length ? '<div class="msep"></div><div class="mh">קבצים אחרונים</div>' + list.map((it, i) => `<button data-oi="${i}" dir="auto">${escapeHtml(it.name)}</button>`).join('') : '');
+  m.style.display = 'block';
 }
 
 // ---------- רוחב החלונית הצדדית ----------
@@ -803,7 +908,10 @@ async function doShare() {
 function escapeHtml(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
 // ---------- חיבור הממשק ----------
-$('btnOpen').onclick = $('btnOpen2').onclick = () => $('fileInput').click();
+$('btnOpen2').onclick = () => pickAndOpen();
+$('btnOpen').onclick = e => { e.stopPropagation(); if ($('openMenu').style.display === 'block') $('openMenu').style.display = 'none'; else showOpenMenu(); };
+$('openMenu').onclick = e => { const b = e.target.closest('[data-oi]'); if (!b) return; $('openMenu').style.display = 'none'; if (b.dataset.oi === 'pick') pickAndOpen(); else openRecent(+b.dataset.oi); };
+document.addEventListener('click', e => { if (!e.target.closest('#openMenu') && e.target.id !== 'btnOpen') $('openMenu').style.display = 'none'; });
 $('fileInput').onchange = e => { openFile(e.target.files[0]); e.target.value = ''; };
 $('btnPrint').onclick = doPrint;
 $('btnShare').onclick = e => {
@@ -855,8 +963,9 @@ window.addEventListener('resize', () => {
     else if (S.kind === 'doc' && $('doc')) { S.docScale = parseFloat($('doc').style.zoom) || 1; S.zoomMode = String(S.docScale); setZoomSel(); }
   }, { passive: true });
 })();
-$('q').addEventListener('input', scheduleSearch);
+$('q').addEventListener('input', () => { if (!$('q').value.trim()) runSearch(false); });
 $('q').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (S.query !== HS.normQuery($('q').value)) runSearch(false); else gotoResult(S.cur + (e.shiftKey ? -1 : 1)); } });
+$('btnSearchGo').onclick = () => { if (S.query !== HS.normQuery($('q').value)) runSearch(false); else gotoResult(S.cur + 1); };
 $('optWhole').onchange = $('optPrefix').onchange = () => runSearch(false);
 $('btnResNext').onclick = () => gotoResult(S.cur + 1);
 $('btnResPrev').onclick = () => gotoResult(S.cur - 1);
@@ -874,14 +983,14 @@ $('menu').onclick = async e => {
   if (act === 'ocrPage' && S.kind === 'pdf') ocrPages([currentPage() - 1]);
   if (act === 'ocrAll' && S.kind === 'pdf') ocrPages(S.pages.map((p, i) => (p.scanned ? i : -1)).filter(i => i >= 0));
   if (act === 'checkUpdate') checkUpdate(true);
-  if (act === 'howDefault') alert('כדי שקובצי PDF ייפתחו בתוכנה הזו:\n1. מתקינים אותה מהדפדפן (בכרום או אדג\': סמל ההתקנה בשורת הכתובת, או בתפריט: "התקנת קורא ספרים").\n2. ב-Windows: לוחצים לחיצה ימנית על קובץ PDF ← "פתח באמצעות" ← "בחר אפליקציה אחרת" ← "קורא ספרים" ← "תמיד".\nאותו דבר אפשר לעשות לקובצי docx.');
+  if (act === 'howDefault') alert('הגדרת פתיחה לפי סוג קובץ:\n\nהתוכנה נרשמת במחשב לקובצי PDF בלבד. קובצי וורד וטקסט נשארים עם התוכנה הרגילה שלהם, ואפשר לפתוח אותם כאן דרך כפתור "פתיחה".\n\nבפעם הראשונה הדפדפן שואל אם לאפשר לתוכנה לפתוח קבצים. מסמנים "זכור את הבחירה" ולוחצים "פתח", והשאלה לא תחזור.\n\nכדי לקבוע כל סוג קובץ בנפרד ב-Windows: הגדרות ← אפליקציות ← אפליקציות ברירת מחדל ← "בחר ברירות מחדל לפי סוג קובץ", ושם בוחרים לכל סיומת (‎.pdf, ‎.docx) את התוכנה שרוצים.');
   if (act === 'about') { const info = await getModelInfo(); alert(`קורא ספרים\nקריאה וחיפוש בעברית ובאנגלית בקובצי PDF ווורד.\nגרסת מודל הזיהוי: ${info.version}${info.note ? '\n' + info.note : ''}`); }
 };
 document.addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if ((e.ctrlKey || e.metaKey) && k === 'f') { e.preventDefault(); document.body.classList.remove('noside'); document.querySelector('#tabs [data-tab=search]').click(); $('q').focus(); $('q').select(); }
   else if ((e.ctrlKey || e.metaKey) && k === 'p') { e.preventDefault(); doPrint(); }
-  else if ((e.ctrlKey || e.metaKey) && k === 'o') { e.preventDefault(); $('fileInput').click(); }
+  else if ((e.ctrlKey || e.metaKey) && k === 'o') { e.preventDefault(); pickAndOpen(); }
   else if ((e.ctrlKey || e.metaKey) && (k === '=' || k === '+')) { e.preventDefault(); zoomStep(1); }
   else if ((e.ctrlKey || e.metaKey) && k === '-') { e.preventDefault(); zoomStep(-1); }
   else if (k === 'f3') { e.preventDefault(); gotoResult(S.cur + (e.shiftKey ? -1 : 1)); }
@@ -903,7 +1012,7 @@ document.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (
 // פתיחה כאפליקציית ברירת מחדל (Windows: "פתח באמצעות")
 if ('launchQueue' in window) {
   window.launchQueue.setConsumer(async params => {
-    if (params.files && params.files.length) { const f = await params.files[0].getFile(); openFile(f); }
+    if (params.files && params.files.length) { const h = params.files[0]; addRecent(h); const f = await h.getFile(); openFile(f); }
   });
 }
 
