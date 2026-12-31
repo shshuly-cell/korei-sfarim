@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="description" content="קורא ספרים: תוכנה חינמית לקריאה וחיפוש בעברית בקובצי PDF ווורד. חיפוש שמתעלם מניקוד ומאותיות סופיות, זיהוי טקסט בדפים סרוקים כולל כתב רש&quot;י, עובדת בלי אינטרנט.">
+<meta name="keywords" content="קורא PDF, חיפוש בעברית, כתב רשי, זיהוי טקסט עברית, OCR עברית, ספרי קודש PDF, חיפוש בספרים סרוקים">
+<meta property="og:title" content="קורא ספרים: חיפוש בעברית ובכתב רש&quot;י בקובצי PDF">
+<meta property="og:description" content="תוכנה חינמית, בלי חשבון, שעובדת גם בלי אינטרנט.">
+<meta property="og:image" content="https://shshuly-cell.github.io/korei-sfarim/icon-512.png">
+<meta property="og:url" content="https://shshuly-cell.github.io/korei-sfarim/">
+<link rel="canonical" href="https://shshuly-cell.github.io/korei-sfarim/">
+<title>קורא ספרים</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<meta name="theme-color" content="#2f4a6d">
+<style>
+  :root { --bar:#2f4a6d; --side:#f4f5f7; --hl:rgba(255,214,0,.45); --hlcur:rgba(255,120,0,.6); }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; font-family:"Segoe UI",Arial,sans-serif; background:#d9dce1; color:#222; }
+  #top { position:fixed; top:0; right:0; left:0; height:48px; background:var(--bar); color:#fff; display:flex; align-items:center; gap:6px; padding:0 8px; z-index:20; }
+  #top button, #top select, #top input { font:inherit; font-size:14px; }
+  .tb { background:transparent; color:#fff; border:1px solid transparent; border-radius:6px; padding:5px 9px; cursor:pointer; white-space:nowrap; }
+  .tb:hover { background:rgba(255,255,255,.15); }
+  .tb:disabled { opacity:.4; cursor:default; }
+  .sep { width:1px; height:26px; background:rgba(255,255,255,.3); margin:0 4px; }
+  #fname { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; opacity:.9; padding:0 6px; }
+  #pageBox { display:flex; align-items:center; gap:4px; font-size:14px; }
+  #pageNum { width:56px; text-align:center; border-radius:4px; border:0; padding:3px; }
+  #zoomSel { border-radius:4px; border:0; padding:3px; }
+  #side { position:fixed; top:48px; bottom:0; right:0; width:340px; background:var(--side); border-left:1px solid #c8ccd2; display:flex; flex-direction:column; z-index:10; }
+  body.noside #side { display:none; }
+  #sideGrip { position:absolute; top:0; bottom:0; left:-4px; width:8px; cursor:col-resize; z-index:11; }
+  #sideGrip:hover, body.resizing #sideGrip { background:rgba(47,74,109,.25); }
+  body.resizing { user-select:none; cursor:col-resize; }
+  #tabs { display:flex; border-bottom:1px solid #c8ccd2; }
+  #tabs button { flex:1; border:0; background:none; padding:9px; cursor:pointer; font:inherit; font-size:14px; border-bottom:3px solid transparent; }
+  #tabs button.on { border-bottom-color:var(--bar); font-weight:600; }
+  .pane { flex:1; overflow:auto; display:none; }
+  .pane.on { display:block; }
+  #searchBox { padding:10px; border-bottom:1px solid #ddd; background:#fff; position:sticky; top:0; z-index:3; }
+  .regionBox { position:absolute; border:2px dashed #1a5fd0; background:rgba(26,95,208,.12); z-index:6; pointer-events:none; }
+  body.regionMode #pages .page { cursor:crosshair; }
+  body.regionMode .textLayer, body.regionMode .ocrLayer { pointer-events:none; }
+  #regionMenu { position:fixed; display:none; background:#fff; border-radius:8px; box-shadow:0 4px 18px rgba(0,0,0,.3); z-index:45; padding:6px 0; min-width:180px; }
+  #regionMenu button { display:block; width:100%; text-align:right; border:0; background:none; padding:9px 16px; font:inherit; font-size:14px; cursor:pointer; }
+  #regionMenu button:hover { background:#eef2f8; }
+  .tb.on { background:rgba(255,255,255,.3); }
+  #pages .page canvas { filter:var(--pageFilter, none); }
+  body.nightDoc #doc { background:#1e1e1e; color:#ddd; }
+  #q { width:100%; font-size:16px; padding:7px 9px; border:1px solid #aab; border-radius:6px; }
+  #searchOpts { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:7px; font-size:13px; color:#444; }
+  #searchNav { display:flex; align-items:center; gap:6px; margin-top:8px; font-size:13px; }
+  #searchNav button { border:1px solid #bbb; background:#fff; border-radius:5px; padding:3px 9px; cursor:pointer; }
+  #searchInfo { flex:1; color:#333; }
+  #results .res { padding:7px 12px; border-bottom:1px solid #e3e5e8; cursor:pointer; font-size:14px; line-height:1.5; }
+  #results .res:hover { background:#e8edf5; }
+  #results .res.cur { background:#dbe6f6; }
+  #results .pg { font-size:12px; color:#2f4a6d; font-weight:600; }
+  #results mark { background:#ffd54a; padding:0 1px; }
+  #results .ocrtag { font-size:11px; color:#8a5a00; margin-inline-start:6px; }
+  #outline .oi { padding:5px 12px; cursor:pointer; font-size:14px; border-bottom:1px solid #eceef1; }
+  #outline .oi:hover { background:#e8edf5; }
+  .empty { padding:16px; color:#666; font-size:14px; line-height:1.6; }
+  #main { touch-action:pan-x pan-y; position:fixed; top:48px; bottom:0; right:340px; left:0; overflow:auto; }
+  body.noside #main { right:0; }
+  #pages { padding:16px 0 40px; }
+  .page { position:relative; margin:0 auto 14px; background:#fff; box-shadow:0 1px 4px rgba(0,0,0,.25); }
+  .page canvas { position:absolute; inset:0; width:100%; height:100%; }
+  .page .pnum { position:absolute; bottom:-13px; left:0; right:0; text-align:center; font-size:10px; color:#666; }
+  .hlLayer { position:absolute; inset:0; pointer-events:none; }
+  .hl { position:absolute; background:var(--hl); mix-blend-mode:multiply; }
+  .hl.cur { background:var(--hlcur); outline:2px solid #e65100; }
+  .textLayer { position:absolute; inset:0; overflow:hidden; line-height:1; text-align:initial; opacity:1; forced-color-adjust:none; transform-origin:0 0; z-index:2; }
+  .textLayer span, .textLayer br { color:transparent; position:absolute; white-space:pre; cursor:text; transform-origin:0% 0%; }
+  .textLayer ::selection { background:rgba(0,90,255,.3); }
+  .ocrLayer { position:absolute; inset:0; z-index:2; }
+  .ocrLayer span { position:absolute; color:transparent; white-space:pre; overflow:hidden; cursor:text; direction:rtl; text-align:justify; }
+  .ocrLayer span::selection { background:rgba(0,90,255,.3); }
+  .textLayer .endOfContent { display:block; position:absolute; inset:100% 0 0; z-index:-1; cursor:default; user-select:none; }
+  #doc { background:#fff; margin:16px auto 40px; padding:56px 64px; box-shadow:0 1px 4px rgba(0,0,0,.25); max-width:900px; font-size:17px; line-height:1.65; transform-origin:top center; }
+  #doc img { max-width:100%; }
+  #doc table { border-collapse:collapse; } #doc td, #doc th { border:1px solid #bbb; padding:4px 7px; }
+  #doc mark { background:#ffd54a; } #doc mark.cur { background:#ff9a3c; outline:2px solid #e65100; }
+  #drop { display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%; color:#456; text-align:center; gap:14px; padding:20px; }
+  #drop .big { font-size:22px; font-weight:600; }
+  #drop { overflow:auto; justify-content:flex-start; padding-top:40px; }
+  #drop .welcome { max-width:560px; text-align:right; background:#fff; border:1px solid #dde; border-radius:10px; padding:14px 18px; font-size:14px; line-height:1.6; color:#334; }
+  #drop .welcome .wt { font-weight:600; margin:6px 0 2px; color:#2f4a6d; }
+  #drop .welcome ul { margin:0; padding-inline-start:20px; }
+  #drop button { font:inherit; font-size:17px; padding:10px 22px; border-radius:8px; border:0; background:var(--bar); color:#fff; cursor:pointer; }
+  body.dragover #main { outline:4px dashed var(--bar); outline-offset:-10px; }
+  #status { position:fixed; bottom:10px; left:10px; background:#263646; color:#fff; padding:8px 12px; border-radius:8px; font-size:13px; z-index:30; display:none; max-width:420px; }
+  #status button { margin-inline-start:8px; font:inherit; font-size:12px; border:0; border-radius:4px; padding:2px 8px; cursor:pointer; }
+  #status .bar { height:4px; background:#ffffff30; border-radius:2px; margin-top:6px; overflow:hidden; } #status .bar div { height:100%; background:#7fc0ff; width:0; }
+  #openMenu { position:fixed; top:48px; background:#fff; color:#222; border-radius:8px; box-shadow:0 4px 18px rgba(0,0,0,.3); z-index:40; display:none; min-width:260px; max-width:420px; padding:6px 0; }
+  #openMenu button { display:block; width:100%; text-align:right; border:0; background:none; padding:9px 16px; font:inherit; font-size:14px; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #openMenu button:hover { background:#eef2f8; }
+  #openMenu .msep { height:1px; background:#e3e5e8; margin:4px 0; }
+  #openMenu .mh { padding:4px 16px; font-size:12px; color:#778; }
+  #menu { position:fixed; top:48px; left:8px; background:#fff; color:#222; border-radius:8px; box-shadow:0 4px 18px rgba(0,0,0,.3); z-index:40; display:none; min-width:260px; padding:6px 0; }
+  #menu button { display:block; width:100%; text-align:right; border:0; background:none; padding:9px 16px; font:inherit; font-size:14px; cursor:pointer; }
+  #menu button:hover { background:#eef2f8; }
+  #menu .msep { height:1px; background:#e3e5e8; margin:4px 0; }
+  #menu label { display:flex; gap:8px; padding:8px 16px; font-size:14px; align-items:center; }
+  #updateBar { position:fixed; top:48px; left:0; right:0; background:#fff4c2; color:#333; text-align:center; padding:8px; z-index:25; display:none; font-size:14px; }
+  #updateBar button { font:inherit; margin-inline-start:10px; padding:3px 12px; border-radius:5px; border:1px solid #a88; background:#fff; cursor:pointer; }
+  @media print {
+    #top, #side, #status, #menu, #shareMenu, #openMenu, #updateBar { display:none !important; }
+    #main { position:static; overflow:visible; }
+    #doc { box-shadow:none; margin:0; padding:0; max-width:none; transform:none !important; }
+    body { background:#fff; }
+  }
+</style>
+</head>
+<body>
+<div id="top">
+  <button class="tb" id="btnSide" title="הצגת או הסתרת חלונית הצד">☰</button>
+  <button class="tb" id="btnOpen" title="פתיחת קובץ (Ctrl+O)">📂 פתיחה</button>
+  <button class="tb" id="btnPrint" title="הדפסה (Ctrl+P)" disabled>🖨 הדפסה</button>
+  <button class="tb" id="btnRegion" title="בחירת קטע להעתקה כטקסט או כתמונה (או Alt וגרירה)">✂️ בחירת קטע</button>
+  <button class="tb" id="btnShare" title="שיתוף הקובץ (וואטסאפ, מייל ועוד)" disabled>📤 שיתוף</button>
+  <div class="sep"></div>
+  <div id="pageBox">
+    <button class="tb" id="btnPrev" title="עמוד קודם">▶</button>
+    <span>עמוד</span><input id="pageNum" value="" inputmode="numeric"><span id="pageCount">/ 0</span>
+    <button class="tb" id="btnNext" title="עמוד הבא">◀</button>
+  </div>
+  <div class="sep"></div>
+  <button class="tb" id="btnZoomOut" title="הקטנה (Ctrl -)">−</button>
+  <select id="zoomSel" title="גודל תצוגה">
+    <option value="width">התאמה לרוחב</option>
+    <option value="page">עמוד שלם</option>
+    <option value="0.5">50%</option><option value="0.75">75%</option><option value="1">100%</option>
+    <option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option><option value="3">300%</option>
+    <option value="custom" hidden>—</option>
+  </select>
+  <button class="tb" id="btnZoomIn" title="הגדלה (Ctrl +)">+</button>
+  <div class="sep"></div>
+  <button class="tb" id="btnOcr" title="זיהוי טקסט בעמודים סרוקים" disabled>🔎 זיהוי טקסט בסריקה</button>
+  <div id="fname"></div>
+  <button class="tb" id="btnMenu" title="עוד">⋮</button>
+</div>
+<div id="updateBar">יש גרסה חדשה של התוכנה. <button id="btnUpdateNow">עדכון עכשיו</button></div>
+<div id="openMenu"></div>
+<div id="regionMenu"><button data-ract="text">📝 העתק כטקסט</button><button data-ract="img">🖼️ העתק כתמונה</button><button data-ract="x">ביטול</button></div>
+<div id="shareMenu" style="position:fixed;top:48px;background:#fff;color:#222;border-radius:8px;box-shadow:0 4px 18px rgba(0,0,0,.3);z-index:40;display:none;min-width:200px;padding:6px 0">
+  <button data-sact="send" style="display:block;width:100%;text-align:right;border:0;background:none;padding:10px 16px;font:inherit;font-size:15px;cursor:pointer">📤 שליחה (וואטסאפ, מייל ועוד)</button>
+  <button data-sact="print" style="display:block;width:100%;text-align:right;border:0;background:none;padding:10px 16px;font:inherit;font-size:15px;cursor:pointer">🖨 הדפסה</button>
+</div>
+<div id="menu">
+  <button data-act="ocrPage">זיהוי טקסט בעמוד הנוכחי</button>
+  <button data-act="ocrRange">זיהוי טקסט מעמוד עד עמוד…</button>
+  <button data-act="ocrAll">זיהוי טקסט בכל העמודים הסרוקים</button>
+  <button data-act="polish">✨ ליטוש הטקסט המזוהה</button>
+  <button data-act="saveCopy">💾 שמירת עותק PDF עם הטקסט</button>
+  <label>רקע הדף: <select id="optBg"><option value="">רגיל</option><option value="warm">חם, נעים לעיניים</option><option value="night">לילה, רקע כהה</option></select></label>
+  <label>בהירות: <input type="range" id="optBright" min="50" max="100" step="5" value="100" style="width:120px;vertical-align:middle"></label>
+  <label><input type="checkbox" id="optSmall"> אותיות קטנות (זיהוי איטי ומדויק יותר)</label>
+  <label id="optRashiRow" hidden>סוג הכתב בסריקה: <select id="optRashi"><option value="">כתב מרובע רגיל</option><option value="mix">מעורב, מרובע ורש"י</option><option value="rashi">כתב רש"י בלבד</option></select></label>
+  <div class="msep"></div>
+  <button data-act="checkUpdate">בדיקת עדכונים</button>
+  <button data-act="howDefault">⚙️ הגדרות פתיחה לפי סוג קובץ</button>
+  <button data-act="shareApp">📤 לשלוח את התוכנה לחברים</button>
+  <button data-act="about">אודות</button>
+</div>
+<div id="side">
+  <div id="sideGrip" title="גרירה משנה את רוחב החלונית"></div>
+  <div id="tabs"><button data-tab="search" class="on">חיפוש</button><button data-tab="outline">כותרות</button></div>
+  <div class="pane on" id="pane-search">
+    <div id="searchBox">
+      <div style="display:flex;gap:6px"><input id="q" placeholder="מילה לחיפוש, ואז Enter" autocomplete="off" style="flex:1"><button id="btnSearchGo" style="border:0;border-radius:6px;background:var(--bar);color:#fff;padding:0 14px;font:inherit;cursor:pointer">חיפוש</button><button id="btnSearchClear" title="סגירת החיפוש והתחלת חיפוש חדש" style="border:1px solid #bbb;border-radius:6px;background:#fff;padding:0 10px;font:inherit;cursor:pointer">✕</button></div>
+      <div id="searchOpts">
+        <label><input type="checkbox" id="optWhole"> מילה שלמה בלבד</label>
+        <label><input type="checkbox" id="optPrefix" checked> כולל אותיות שימוש (ו, ה, ב, כ, ל, מ, ש)</label>
+        <label><input type="checkbox" id="optSkip"> דילוג מילים: עד <select id="optSkipN"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option></select> מילים בין מילות החיפוש</label>
+      </div>
+      <div id="searchNav"><span id="searchInfo"></span><button id="btnResPrev" title="תוצאה קודמת">▲</button><button id="btnResNext" title="תוצאה הבאה">▼</button></div>
+    </div>
+    <div id="results"><div class="empty">החיפוש מתעלם מניקוד, מטעמים, מאותיות סופיות ומגרשיים, כך ש"בָּרָא" ימצא גם "ברא".</div></div>
+  </div>
+  <div class="pane" id="pane-outline"><div id="outline"><div class="empty">אין מסמך פתוח.</div></div></div>
+</div>
+<div id="main">
+  <div id="drop">
+    <div class="big">קורא ספרים</div>
+    <div>פתיחת PDF, וורד (docx) או קובץ טקסט, לקריאה בלבד.<br>אפשר גם לגרור קובץ לכאן.</div>
+    <button id="btnOpen2">פתיחת קובץ</button>
+    <button id="btnInstall" hidden style="background:#2e7d32">⬇️ התקנת התוכנה במחשב</button>
+    <div class="welcome">
+      <div class="wt">מה אפשר לעשות כאן, בחינם ובלי חשבון</div>
+      <ul>
+        <li>חיפוש בעברית שמתעלם מניקוד, מאותיות סופיות ומגרשיים, עם רשימת תוצאות מכל הספר</li>
+        <li>זיהוי טקסט בדפים סרוקים, כולל כתב רש"י, כדי שאפשר יהיה לחפש ולהעתיק</li>
+        <li>כותרות בצד, דפדוף מהיר, הגדלה חדה, הדפסה ושיתוף</li>
+        <li>העתקת קטע כטקסט או כתמונה, ורקע נעים לעיניים</li>
+        <li>עובד גם בלי אינטרנט. הקבצים נשארים במחשב שלך ולא נשלחים לשום מקום</li>
+      </ul>
+      <div class="wt">איך מתקינים</div>
+      <div>בכרום או באדג': לוחצים על סמל ההתקנה בשורת הכתובת, או על הכפתור הירוק למעלה כשהוא מופיע. בטלפון אנדרואיד: בתפריט הדפדפן, "הוספה למסך הבית".</div>
+      <button id="btnShareApp" style="background:#fff;color:var(--bar);border:1px solid var(--bar);font-size:15px;margin-top:6px">📤 לשלוח את התוכנה לחברים</button>
+    </div>
+  </div>
+  <div id="pages"></div>
+</div>
+<div id="status"><span id="statusText"></span><button id="statusCancel" hidden>ביטול</button><div class="bar" hidden><div></div></div></div>
+<input type="file" id="fileInput" accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" hidden>
+<script src="vendor/pdflib/pdf-lib.min.js" defer></script>
+<script src="vendor/pdflib/fontkit.umd.min.js" defer></script>
+<script src="core.js"></script>
+<script src="vendor/mammoth.browser.min.js"></script>
+<script src="vendor/tesseract/tesseract.min.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
