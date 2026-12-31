@@ -1039,8 +1039,9 @@ async function addRecent(handle) {
   await recentSave(keep.slice(0, 10));
 }
 const PICK_TYPES = [{ description: 'PDF, וורד וטקסט', accept: { 'application/pdf': ['.pdf'], 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'], 'text/plain': ['.txt'] } }];
+const CLASSIC_PICK = new URLSearchParams(location.search).has('classic');
 async function pickAndOpen() {
-  if (window.showOpenFilePicker) {
+  if (window.showOpenFilePicker && !CLASSIC_PICK) {
     try { const [h] = await window.showOpenFilePicker({ types: PICK_TYPES, multiple: false }); await addRecent(h); openFile(await h.getFile()); }
     catch (e) { if (e && e.name !== 'AbortError') $('fileInput').click(); }
   } else $('fileInput').click();
