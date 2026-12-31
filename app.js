@@ -16,6 +16,8 @@ const S = {
 // ---------- הודעות סטטוס ----------
 let statusTimer = null;
 function status(text, opts = {}) {
+  // בזמן זיהוי, הודעות אחרות לא מסתירות את שורת ההתקדמות ואת כפתור הביטול
+  if (S.ocrRunning && !opts.ocr) return;
   const box = $('status');
   if (!text) { box.style.display = 'none'; return; }
   box.style.display = 'block';
@@ -604,10 +606,31 @@ async function regionCopyText() {
     const r = sp.getBoundingClientRect(), cx = (r.left + r.right) / 2 - pr.left, cy = (r.top + r.bottom) / 2 - pr.top;
     if (cx >= q.L && cx <= q.R && cy >= q.T && cy <= q.B) items.push({ t: sp.textContent, l: r.left, r: r.right, top: r.top, h: r.height || 10, pg: 0 });
   }
-  const txt = orderText(items);
+  let txt = orderText(items);
+  if (!txt) txt = await ocrRegion(pg, q);
   hideRegionMenu();
-  if (!txt) { status('לא נמצא טקסט בקטע. בדף סרוק צריך קודם להריץ זיהוי טקסט.', { hide: 6000 }); return; }
+  if (!txt) { status('לא נמצא טקסט בקטע.', { hide: 5000 }); return; }
   try { await navigator.clipboard.writeText(txt); status('הטקסט הועתק.', { hide: 2500 }); } catch { status('הדפדפן לא אישר העתקה.', { hide: 4000 }); }
+}
+// זיהוי מיידי של הקטע שסומן בלבד
+async function ocrRegion(pg, q) {
+  const i = +pg.dataset.i, p = S.pages[i];
+  status('מזהה את הקטע…');
+  try {
+    const page = await S.pdf.getPage(i + 1);
+    const scale = S.scale * Math.max(1, 300 / 72 / S.scale);
+    const vp = page.getViewport({ scale });
+    const f = scale / S.scale, w = Math.round((q.R - q.L) * f), h = Math.round((q.B - q.T) * f);
+    const full = document.createElement('canvas'); full.width = Math.ceil(vp.width); full.height = Math.ceil(vp.height);
+    await page.render({ canvasContext: full.getContext('2d'), viewport: vp }).promise;
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    c.getContext('2d').drawImage(full, Math.round(q.L * f), Math.round(q.T * f), w, h, 0, 0, w, h);
+    binarize(c.getContext('2d'), w, h, $('optSmall').checked);
+    const sch = await getScheduler();
+    const r = await sch.addJob('recognize', c);
+    status('');
+    return (r.data.text || '').replace(/[ \t]+/g, ' ').trim();
+  } catch (e) { console.error(e); status(''); return ''; }
 }
 async function regionCopyImage() {
   const { pg } = regionSel, q = regionRect();
@@ -630,13 +653,26 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') { hideRegion
 // ---------- בהירות רקע הדף ----------
 function applyBg() {
   const mode = $('optBg').value, br = +$('optBright').value;
-  const f = { '': '', warm: 'sepia(.35) ', night: 'invert(1) hue-rotate(180deg) ' }[mode] || '';
+  const f = { '': '', warm: 'sepia(.55) brightness(.97) ', night: 'invert(.9) hue-rotate(180deg) ' }[mode] || '';
   document.documentElement.style.setProperty('--pageFilter', (f + (br !== 100 ? `brightness(${br / 100})` : '')).trim() || 'none');
   document.body.classList.toggle('nightDoc', mode === 'night');
   localStorage.setItem('bgMode', mode); localStorage.setItem('bgBright', br);
 }
 $('optBg').value = localStorage.getItem('bgMode') || ''; $('optBright').value = localStorage.getItem('bgBright') || 100;
 $('optBg').onchange = applyBg; $('optBright').oninput = applyBg; applyBg();
+
+// ---------- התקנה ושיתוף התוכנה ----------
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('btnInstall').hidden = false; });
+window.addEventListener('appinstalled', () => { $('btnInstall').hidden = true; installEvt = null; });
+$('btnInstall').onclick = async () => { if (!installEvt) return; installEvt.prompt(); try { await installEvt.userChoice; } catch {} installEvt = null; $('btnInstall').hidden = true; };
+const APP_URL = 'https://shshuly-cell.github.io/korei-sfarim/';
+async function shareApp() {
+  const text = 'קורא ספרים: תוכנה חינמית לקריאה וחיפוש בעברית בקובצי PDF ווורד, כולל זיהוי טקסט בדפים סרוקים וכתב רש"י. עובדת גם בלי אינטרנט.';
+  try { if (navigator.share) { await navigator.share({ title: 'קורא ספרים', text, url: APP_URL }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
+  try { await navigator.clipboard.writeText(text + '\n' + APP_URL); status('הקישור הועתק. אפשר להדביק אותו בוואטסאפ או במייל.', { hide: 4000 }); } catch { prompt('אפשר להעתיק את הקישור:', APP_URL); }
+}
+$('btnShareApp').onclick = shareApp;
 
 // ---------- וורד וטקסט ----------
 async function openDocx(file) {
@@ -781,7 +817,7 @@ async function getScheduler() {
   const key = langs + '|' + info.version;
   if (ocrScheduler && ocrLangsKey === key) return ocrScheduler;
   if (ocrScheduler) { await ocrScheduler.terminate(); ocrScheduler = null; }
-  status('טוען את מנוע הזיהוי…');
+  status('טוען את מנוע הזיהוי…', { ocr: true });
   const sch = Tesseract.createScheduler();
   const nWorkers = Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 2) - 1));
   for (let i = 0; i < nWorkers; i++) {
@@ -834,38 +870,138 @@ function binarize(g, W, H, smooth) {
   g.putImageData(d, 0, 0);
 }
 async function ocrPages(list) {
-  if (!list.length) { status('אין עמודים סרוקים לזיהוי בקובץ הזה.', { hide: 4000 }); return; }
-  S.ocrCancel = false;
+  if (S.ocrRunning) { stopOcr(); return; }
+  if (!list.length) { status('אין עמודים לזיהוי. כל העמודים הסרוקים כבר זוהו.', { hide: 4000 }); return; }
+  S.ocrCancel = false; S.ocrRunning = true;
+  const run = S.ocrRun = (S.ocrRun || 0) + 1;
   const pdf = S.pdf;
   let sch;
-  try { sch = await getScheduler(); } catch (e) { console.error(e); status('לא הצלחתי לטעון את מנוע הזיהוי.', { hide: 6000 }); return; }
+  try { sch = await getScheduler(); } catch (e) { console.error(e); S.ocrRunning = false; setOcrBtn(false); status('לא הצלחתי לטעון את מנוע הזיהוי.', { hide: 6000 }); return; }
   const info = await getModelInfo();
   let done = 0;
-  const cancel = () => { S.ocrCancel = true; status('עוצר…'); };
-  status(`מזהה טקסט: 0 מתוך ${list.length} עמודים`, { progress: 0, cancel });
+  S.ocrDone = () => done;
+  const cancel = () => stopOcr();
+  setOcrBtn(true);
+  status(`מזהה טקסט: 0 מתוך ${list.length} עמודים`, { progress: 0, cancel, ocr: true });
+  const stale = () => S.ocrCancel || S.pdf !== pdf || S.ocrRun !== run;
   const one = async (i) => {
-    if (S.ocrCancel || S.pdf !== pdf) return;
+    if (stale()) return;
     const { canvas, scale } = await pageImage(i);
-    if (S.ocrCancel || S.pdf !== pdf) return;
+    if (stale()) return;
     const r = await sch.addJob('recognize', canvas, {}, { blocks: true, text: false });
     const words = [];
     for (const b of r.data.blocks || []) for (const par of b.paragraphs || []) for (const ln of par.lines || []) {
       for (const w of ln.words || []) words.push({ t: w.text, x0: w.bbox.x0 / scale, y0: w.bbox.y0 / scale, x1: w.bbox.x1 / scale, y1: w.bbox.y1 / scale, c: Math.round(w.confidence), eol: false });
       if (words.length) words[words.length - 1].eol = true;
     }
+    if (stale()) return;
     setOcr(i, words);
     dbPut(ocrKey(i, info.version), words);
     done++;
-    status(`מזהה טקסט: ${done} מתוך ${list.length} עמודים`, { progress: done / list.length, cancel });
+    if (!S.ocrCancel) status(`מזהה טקסט: ${done} מתוך ${list.length} עמודים`, { progress: done / list.length, cancel, ocr: true });
     if (S.query) runSearch(true);
   };
   // תור עבודה מקבילי
   let next = 0;
-  const workers = Array.from({ length: Math.min(3, list.length) }, async () => { while (next < list.length && !S.ocrCancel) await one(list[next++]); });
-  await Promise.all(workers);
+  const workers = Array.from({ length: Math.min(3, list.length) }, async () => { while (next < list.length && !stale()) await one(list[next++]); });
+  try { await Promise.all(workers); } catch (e) {}
+  if (S.ocrRun !== run || !S.ocrRunning) return; // כבר נעצר
+  S.ocrRunning = false; setOcrBtn(false);
   status(S.ocrCancel ? `הזיהוי נעצר אחרי ${done} עמודים. מה שזוהה נשמר.` : `הזיהוי הסתיים: ${done} עמודים. אפשר לחפש בהם.`, { hide: 6000 });
   if (S.query) runSearch(true);
 }
+// עצירה אמיתית: מפסיקים את מנוע הזיהוי ולא ממשיכים לעמודים הבאים
+function setOcrBtn(on) { const b = $('btnOcr'); if (!b.dataset.label) b.dataset.label = b.textContent; b.textContent = on ? '⏹ עצירת הזיהוי' : b.dataset.label; }
+function stopOcr() {
+  S.ocrCancel = true;
+  if (ocrScheduler) { const sc = ocrScheduler; ocrScheduler = null; ocrLangsKey = null; try { sc.terminate().catch(() => {}); } catch {} }
+  // מסיימים מיד, גם אם עבודה שכבר נשלחה למנוע לא תחזור
+  const n = S.ocrDone ? S.ocrDone() : 0;
+  S.ocrRunning = false; setOcrBtn(false);
+  status(`הזיהוי נעצר אחרי ${n} עמודים. מה שזוהה נשמר.`, { hide: 6000, ocr: true });
+  if (S.query) runSearch(true);
+}
+function askRange() {
+  const n = S.numPages || 1, cp = currentPage();
+  const a = prompt(`מאיזה עמוד לזהות? (1 עד ${n})`, cp); if (a === null) return null;
+  const b = prompt('עד איזה עמוד?', Math.min(n, +a + 9)); if (b === null) return null;
+  let x = Math.max(1, Math.min(n, parseInt(a) || 1)), y = Math.max(1, Math.min(n, parseInt(b) || x));
+  if (y < x) [x, y] = [y, x];
+  return Array.from({ length: y - x + 1 }, (_, k) => x - 1 + k);
+}
+
+// ---------- ליטוש הטקסט המזוהה ----------
+let heDict = null;
+async function loadDict() {
+  if (heDict) return heDict;
+  const r = await fetch('models/hewords.txt.gz');
+  const txt = await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).text();
+  return (heDict = new Set(txt.split('\n')));
+}
+const CONF = { 'ה': 'חת', 'ח': 'הת', 'ת': 'הח', 'ג': 'נ', 'נ': 'גכ', 'ו': 'זין', 'ז': 'ו', 'י': 'ו', 'ר': 'ד', 'ד': 'רך', 'כ': 'בנ', 'ב': 'כ', 'ס': 'םט', 'ם': 'ס', 'ט': 'מס', 'מ': 'ט', 'ע': 'צ', 'צ': 'ע', 'ן': 'ו', 'ך': 'ד' };
+const PRE = 'והבכלמש';
+function inDict(d, w) { if (d.has(w)) return true; for (let k = 1; k <= 2 && k < w.length - 1; k++) { if (!PRE.includes(w[k - 1])) break; if (d.has(w.slice(k))) return true; } return false; }
+function polishWord(d, t) {
+  const m = t.match(/^([^\u05d0-\u05ea]*)([\u05d0-\u05ea]+)([^\u05d0-\u05ea]*)$/); if (!m) return null;
+  const w = m[2]; if (w.length < 3 || inDict(d, w)) return null;
+  // קודם מילה שנמצאת במילון כמו שהיא, ורק אם אין, מילה עם אותיות שימוש
+  const exact = [], pref = new Set();
+  for (let i = 0; i < w.length; i++) for (const c of (CONF[w[i]] || '')) { const v = w.slice(0, i) + c + w.slice(i + 1); if (d.has(v)) exact.push(v); else if (inDict(d, v)) pref.add(v); }
+  const best = exact.length ? exact[0] : pref.size === 1 ? [...pref][0] : null;
+  return best ? m[1] + best + m[3] : null;
+}
+async function polishPages() {
+  if (S.kind !== 'pdf') return;
+  const pages = S.pages.map((p, i) => p.ocr ? i : -1).filter(i => i >= 0);
+  if (!pages.length) { status('אין עדיין טקסט מזוהה לליטוש. קודם מריצים זיהוי טקסט.', { hide: 5000 }); return; }
+  status('טוען מילון…');
+  let d; try { d = await loadDict(); } catch { status('לא הצלחתי לטעון את המילון.', { hide: 4000 }); return; }
+  const info = await getModelInfo(); let fixed = 0;
+  for (const i of pages) {
+    const ws = S.pages[i].ocr.words; let ch = false;
+    for (const w of ws) { if (w.c >= 85) continue; const v = polishWord(d, w.t); if (v) { w.t = v; w.c = 86; fixed++; ch = true; } }
+    if (ch) { setOcr(i, ws); dbPut(ocrKey(i, info.version), ws); }
+  }
+  if (S.query) runSearch(true);
+  status(`הליטוש הסתיים: תוקנו ${fixed} מילים ב-${pages.length} עמודים.`, { hide: 6000 });
+}
+
+// ---------- שמירת עותק PDF עם שכבת טקסט ----------
+async function saveTextCopy() {
+  if (S.kind !== 'pdf' || !S.file) return;
+  const withOcr = S.pages.filter(p => p.ocr && p.ocr.words.length).length;
+  if (!withOcr) { status('אין טקסט מזוהה לשמור. קודם מריצים זיהוי טקסט, ואפשר גם ליטוש.', { hide: 6000 }); return; }
+  status('מכין עותק עם טקסט…');
+  try {
+    const { PDFDocument, TextRenderingMode } = window.PDFLib;
+    const doc = await PDFDocument.load(await S.file.arrayBuffer(), { ignoreEncryption: true });
+    doc.registerFontkit(window.fontkit);
+    const font = await doc.embedFont(await (await fetch('vendor/pdflib/heb.ttf')).arrayBuffer());
+    const pgs = doc.getPages();
+    S.pages.forEach((p, i) => {
+      if (!p.ocr || !pgs[i]) return;
+      const pg = pgs[i], mb = pg.getCropBox ? pg.getCropBox() : { x: 0, y: 0, height: pg.getHeight() };
+      const sx = 1, sy = 1, H = mb.y + mb.height, X0 = mb.x;
+      for (const w of p.ocr.words) {
+        const t = w.t.trim(); if (!t) continue;
+        const h = (w.y1 - w.y0) * sy, size = Math.max(2, h * 0.85);
+        let tw; try { tw = font.widthOfTextAtSize(t, size); } catch { continue; }
+        const wantW = (w.x1 - w.x0) * sx;
+        try { pg.drawText(t, { x: X0 + w.x0 * sx, y: H - w.y1 * sy + h * 0.15, size, font, renderMode: TextRenderingMode.Invisible, horizontalScaling: tw > 0 ? Math.min(400, Math.max(20, wantW / tw * 100)) : 100 }); } catch {}
+      }
+    });
+    const bytes = await doc.save();
+    const name = S.file.name.replace(/\.pdf$/i, '') + ' - עם טקסט.pdf';
+    const blob = new Blob([bytes], { type: 'application/pdf' });
+    if (window.showSaveFilePicker && !CLASSIC_PICK) {
+      try { const h = await window.showSaveFilePicker({ suggestedName: name, types: [{ description: 'PDF', accept: { 'application/pdf': ['.pdf'] } }] }); const wr = await h.createWritable(); await wr.write(blob); await wr.close(); status('העותק נשמר. הקובץ המקורי לא השתנה.', { hide: 5000 }); return; }
+      catch (e) { if (e && e.name === 'AbortError') { status(''); return; } }
+    }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    status('העותק ירד לתיקיית ההורדות. הקובץ המקורי לא השתנה.', { hide: 5000 });
+  } catch (e) { console.error(e); status('לא הצלחתי ליצור את העותק. ייתכן שהקובץ מוגן.', { hide: 6000 }); }
+}
+
 function setOcr(i, words) {
   const pieces = words.map((w, k) => ({ str: w.t, ref: k, sep: true }));
   S.pages[i].ocr = { words, index: HS.buildIndex(pieces) };
@@ -915,8 +1051,9 @@ async function addRecent(handle) {
   await recentSave(keep.slice(0, 10));
 }
 const PICK_TYPES = [{ description: 'PDF, וורד וטקסט', accept: { 'application/pdf': ['.pdf'], 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'], 'text/plain': ['.txt'] } }];
+const CLASSIC_PICK = new URLSearchParams(location.search).has('classic');
 async function pickAndOpen() {
-  if (window.showOpenFilePicker) {
+  if (window.showOpenFilePicker && !CLASSIC_PICK) {
     try { const [h] = await window.showOpenFilePicker({ types: PICK_TYPES, multiple: false }); await addRecent(h); openFile(await h.getFile()); }
     catch (e) { if (e && e.name !== 'AbortError') $('fileInput').click(); }
   } else $('fileInput').click();
@@ -1054,9 +1191,13 @@ $('menu').onclick = async e => {
   const act = e.target.dataset && e.target.dataset.act; if (!act) return;
   $('menu').style.display = 'none';
   if (act === 'ocrPage' && S.kind === 'pdf') ocrPages([currentPage() - 1]);
+  if (act === 'ocrRange' && S.kind === 'pdf') { const r = askRange(); if (r) ocrPages(r); }
+  if (act === 'polish') polishPages();
+  if (act === 'saveCopy') saveTextCopy();
   if (act === 'ocrAll' && S.kind === 'pdf') ocrPages(S.pages.map((p, i) => (p.scanned ? i : -1)).filter(i => i >= 0));
   if (act === 'checkUpdate') checkUpdate(true);
   if (act === 'howDefault') alert('הגדרת פתיחה לפי סוג קובץ:\n\nהתוכנה נרשמת במחשב לקובצי PDF בלבד. קובצי וורד וטקסט נשארים עם התוכנה הרגילה שלהם, ואפשר לפתוח אותם כאן דרך כפתור "פתיחה".\n\nבפעם הראשונה הדפדפן שואל אם לאפשר לתוכנה לפתוח קבצים. מסמנים "זכור את הבחירה" ולוחצים "פתח", והשאלה לא תחזור.\n\nכדי לקבוע כל סוג קובץ בנפרד ב-Windows: הגדרות ← אפליקציות ← אפליקציות ברירת מחדל ← "בחר ברירות מחדל לפי סוג קובץ", ושם בוחרים לכל סיומת (‎.pdf, ‎.docx) את התוכנה שרוצים.');
+  if (act === 'shareApp') shareApp();
   if (act === 'about') { const info = await getModelInfo(); alert(`קורא ספרים\nקריאה וחיפוש בעברית ובאנגלית בקובצי PDF ווורד.\nגרסת מודל הזיהוי: ${info.version}${info.note ? '\n' + info.note : ''}`); }
 };
 document.addEventListener('keydown', e => {

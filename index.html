@@ -3,6 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="description" content="קורא ספרים: תוכנה חינמית לקריאה וחיפוש בעברית בקובצי PDF ווורד. חיפוש שמתעלם מניקוד ומאותיות סופיות, זיהוי טקסט בדפים סרוקים כולל כתב רש&quot;י, עובדת בלי אינטרנט.">
+<meta name="keywords" content="קורא PDF, חיפוש בעברית, כתב רשי, זיהוי טקסט עברית, OCR עברית, ספרי קודש PDF, חיפוש בספרים סרוקים">
+<meta property="og:title" content="קורא ספרים: חיפוש בעברית ובכתב רש&quot;י בקובצי PDF">
+<meta property="og:description" content="תוכנה חינמית, בלי חשבון, שעובדת גם בלי אינטרנט.">
+<meta property="og:image" content="https://shshuly-cell.github.io/korei-sfarim/icon-512.png">
+<meta property="og:url" content="https://shshuly-cell.github.io/korei-sfarim/">
+<link rel="canonical" href="https://shshuly-cell.github.io/korei-sfarim/">
 <title>קורא ספרים</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
@@ -58,6 +65,7 @@
   #main { touch-action:pan-x pan-y; position:fixed; top:48px; bottom:0; right:340px; left:0; overflow:auto; }
   body.noside #main { right:0; }
   #pages { padding:16px 0 40px; }
+  .hiddenCanvasElement { position:absolute; top:0; left:0; width:0; height:0; display:none; }
   .page { position:relative; margin:0 auto 14px; background:#fff; box-shadow:0 1px 4px rgba(0,0,0,.25); }
   .page canvas { position:absolute; inset:0; width:100%; height:100%; }
   .page .pnum { position:absolute; bottom:-13px; left:0; right:0; text-align:center; font-size:10px; color:#666; }
@@ -77,6 +85,10 @@
   #doc mark { background:#ffd54a; } #doc mark.cur { background:#ff9a3c; outline:2px solid #e65100; }
   #drop { display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%; color:#456; text-align:center; gap:14px; padding:20px; }
   #drop .big { font-size:22px; font-weight:600; }
+  #drop { overflow:auto; justify-content:flex-start; padding-top:40px; }
+  #drop .welcome { max-width:560px; text-align:right; background:#fff; border:1px solid #dde; border-radius:10px; padding:14px 18px; font-size:14px; line-height:1.6; color:#334; }
+  #drop .welcome .wt { font-weight:600; margin:6px 0 2px; color:#2f4a6d; }
+  #drop .welcome ul { margin:0; padding-inline-start:20px; }
   #drop button { font:inherit; font-size:17px; padding:10px 22px; border-radius:8px; border:0; background:var(--bar); color:#fff; cursor:pointer; }
   body.dragover #main { outline:4px dashed var(--bar); outline-offset:-10px; }
   #status { position:fixed; bottom:10px; left:10px; background:#263646; color:#fff; padding:8px 12px; border-radius:8px; font-size:13px; z-index:30; display:none; max-width:420px; }
@@ -139,7 +151,10 @@
 </div>
 <div id="menu">
   <button data-act="ocrPage">זיהוי טקסט בעמוד הנוכחי</button>
+  <button data-act="ocrRange">זיהוי טקסט מעמוד עד עמוד…</button>
   <button data-act="ocrAll">זיהוי טקסט בכל העמודים הסרוקים</button>
+  <button data-act="polish">✨ ליטוש הטקסט המזוהה</button>
+  <button data-act="saveCopy">💾 שמירת עותק PDF עם הטקסט</button>
   <label>רקע הדף: <select id="optBg"><option value="">רגיל</option><option value="warm">חם, נעים לעיניים</option><option value="night">לילה, רקע כהה</option></select></label>
   <label>בהירות: <input type="range" id="optBright" min="50" max="100" step="5" value="100" style="width:120px;vertical-align:middle"></label>
   <label><input type="checkbox" id="optSmall"> אותיות קטנות (זיהוי איטי ומדויק יותר)</label>
@@ -147,6 +162,7 @@
   <div class="msep"></div>
   <button data-act="checkUpdate">בדיקת עדכונים</button>
   <button data-act="howDefault">⚙️ הגדרות פתיחה לפי סוג קובץ</button>
+  <button data-act="shareApp">📤 לשלוח את התוכנה לחברים</button>
   <button data-act="about">אודות</button>
 </div>
 <div id="side">
@@ -171,11 +187,27 @@
     <div class="big">קורא ספרים</div>
     <div>פתיחת PDF, וורד (docx) או קובץ טקסט, לקריאה בלבד.<br>אפשר גם לגרור קובץ לכאן.</div>
     <button id="btnOpen2">פתיחת קובץ</button>
+    <button id="btnInstall" hidden style="background:#2e7d32">⬇️ התקנת התוכנה במחשב</button>
+    <div class="welcome">
+      <div class="wt">מה אפשר לעשות כאן, בחינם ובלי חשבון</div>
+      <ul>
+        <li>חיפוש בעברית שמתעלם מניקוד, מאותיות סופיות ומגרשיים, עם רשימת תוצאות מכל הספר</li>
+        <li>זיהוי טקסט בדפים סרוקים, כולל כתב רש"י, כדי שאפשר יהיה לחפש ולהעתיק</li>
+        <li>כותרות בצד, דפדוף מהיר, הגדלה חדה, הדפסה ושיתוף</li>
+        <li>העתקת קטע כטקסט או כתמונה, ורקע נעים לעיניים</li>
+        <li>עובד גם בלי אינטרנט. הקבצים נשארים במחשב שלך ולא נשלחים לשום מקום</li>
+      </ul>
+      <div class="wt">איך מתקינים</div>
+      <div>בכרום או באדג': לוחצים על סמל ההתקנה בשורת הכתובת, או על הכפתור הירוק למעלה כשהוא מופיע. בטלפון אנדרואיד: בתפריט הדפדפן, "הוספה למסך הבית".</div>
+      <button id="btnShareApp" style="background:#fff;color:var(--bar);border:1px solid var(--bar);font-size:15px;margin-top:6px">📤 לשלוח את התוכנה לחברים</button>
+    </div>
   </div>
   <div id="pages"></div>
 </div>
 <div id="status"><span id="statusText"></span><button id="statusCancel" hidden>ביטול</button><div class="bar" hidden><div></div></div></div>
 <input type="file" id="fileInput" accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" hidden>
+<script src="vendor/pdflib/pdf-lib.min.js" defer></script>
+<script src="vendor/pdflib/fontkit.umd.min.js" defer></script>
 <script src="core.js"></script>
 <script src="vendor/mammoth.browser.min.js"></script>
 <script src="vendor/tesseract/tesseract.min.js"></script>
