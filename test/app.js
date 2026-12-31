@@ -16,6 +16,8 @@ const S = {
 // ---------- הודעות סטטוס ----------
 let statusTimer = null;
 function status(text, opts = {}) {
+  // בזמן זיהוי, הודעות אחרות לא מסתירות את שורת ההתקדמות ואת כפתור הביטול
+  if (S.ocrRunning && !opts.ocr) return;
   const box = $('status');
   if (!text) { box.style.display = 'none'; return; }
   box.style.display = 'block';
@@ -651,7 +653,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') { hideRegion
 // ---------- בהירות רקע הדף ----------
 function applyBg() {
   const mode = $('optBg').value, br = +$('optBright').value;
-  const f = { '': '', warm: 'sepia(.35) ', night: 'invert(1) hue-rotate(180deg) ' }[mode] || '';
+  const f = { '': '', warm: 'sepia(.55) brightness(.97) ', night: 'invert(.9) hue-rotate(180deg) ' }[mode] || '';
   document.documentElement.style.setProperty('--pageFilter', (f + (br !== 100 ? `brightness(${br / 100})` : '')).trim() || 'none');
   document.body.classList.toggle('nightDoc', mode === 'night');
   localStorage.setItem('bgMode', mode); localStorage.setItem('bgBright', br);
@@ -815,7 +817,7 @@ async function getScheduler() {
   const key = langs + '|' + info.version;
   if (ocrScheduler && ocrLangsKey === key) return ocrScheduler;
   if (ocrScheduler) { await ocrScheduler.terminate(); ocrScheduler = null; }
-  status('טוען את מנוע הזיהוי…');
+  status('טוען את מנוע הזיהוי…', { ocr: true });
   const sch = Tesseract.createScheduler();
   const nWorkers = Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 2) - 1));
   for (let i = 0; i < nWorkers; i++) {
@@ -868,8 +870,8 @@ function binarize(g, W, H, smooth) {
   g.putImageData(d, 0, 0);
 }
 async function ocrPages(list) {
-  if (!list.length) { status('אין עמודים לזיהוי.', { hide: 4000 }); return; }
   if (S.ocrRunning) { stopOcr(); return; }
+  if (!list.length) { status('אין עמודים לזיהוי. כל העמודים הסרוקים כבר זוהו.', { hide: 4000 }); return; }
   S.ocrCancel = false; S.ocrRunning = true;
   const pdf = S.pdf;
   let sch;
@@ -877,7 +879,8 @@ async function ocrPages(list) {
   const info = await getModelInfo();
   let done = 0;
   const cancel = () => stopOcr();
-  status(`מזהה טקסט: 0 מתוך ${list.length} עמודים`, { progress: 0, cancel });
+  setOcrBtn(true);
+  status(`מזהה טקסט: 0 מתוך ${list.length} עמודים`, { progress: 0, cancel, ocr: true });
   const one = async (i) => {
     if (S.ocrCancel || S.pdf !== pdf) return;
     const { canvas, scale } = await pageImage(i);
@@ -892,21 +895,22 @@ async function ocrPages(list) {
     setOcr(i, words);
     dbPut(ocrKey(i, info.version), words);
     done++;
-    if (!S.ocrCancel) status(`מזהה טקסט: ${done} מתוך ${list.length} עמודים`, { progress: done / list.length, cancel });
+    if (!S.ocrCancel) status(`מזהה טקסט: ${done} מתוך ${list.length} עמודים`, { progress: done / list.length, cancel, ocr: true });
     if (S.query) runSearch(true);
   };
   // תור עבודה מקבילי
   let next = 0;
   const workers = Array.from({ length: Math.min(3, list.length) }, async () => { while (next < list.length && !S.ocrCancel) await one(list[next++]); });
   try { await Promise.all(workers); } catch (e) {}
-  S.ocrRunning = false;
+  S.ocrRunning = false; setOcrBtn(false);
   status(S.ocrCancel ? `הזיהוי נעצר אחרי ${done} עמודים. מה שזוהה נשמר.` : `הזיהוי הסתיים: ${done} עמודים. אפשר לחפש בהם.`, { hide: 6000 });
   if (S.query) runSearch(true);
 }
 // עצירה אמיתית: מפסיקים את מנוע הזיהוי ולא ממשיכים לעמודים הבאים
+function setOcrBtn(on) { const b = $('btnOcr'); if (!b.dataset.label) b.dataset.label = b.textContent; b.textContent = on ? '⏹ עצירת הזיהוי' : b.dataset.label; }
 function stopOcr() {
   S.ocrCancel = true;
-  status('עוצר…');
+  status('עוצר…', { ocr: true });
   if (ocrScheduler) { const sc = ocrScheduler; ocrScheduler = null; ocrLangsKey = null; sc.terminate().catch(() => {}); }
 }
 function askRange() {
@@ -981,7 +985,7 @@ async function saveTextCopy() {
     const bytes = await doc.save();
     const name = S.file.name.replace(/\.pdf$/i, '') + ' - עם טקסט.pdf';
     const blob = new Blob([bytes], { type: 'application/pdf' });
-    if (window.showSaveFilePicker) {
+    if (window.showSaveFilePicker && !CLASSIC_PICK) {
       try { const h = await window.showSaveFilePicker({ suggestedName: name, types: [{ description: 'PDF', accept: { 'application/pdf': ['.pdf'] } }] }); const wr = await h.createWritable(); await wr.write(blob); await wr.close(); status('העותק נשמר. הקובץ המקורי לא השתנה.', { hide: 5000 }); return; }
       catch (e) { if (e && e.name === 'AbortError') { status(''); return; } }
     }
