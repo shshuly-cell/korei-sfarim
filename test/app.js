@@ -873,25 +873,28 @@ async function ocrPages(list) {
   if (S.ocrRunning) { stopOcr(); return; }
   if (!list.length) { status('אין עמודים לזיהוי. כל העמודים הסרוקים כבר זוהו.', { hide: 4000 }); return; }
   S.ocrCancel = false; S.ocrRunning = true;
+  const run = S.ocrRun = (S.ocrRun || 0) + 1;
   const pdf = S.pdf;
   let sch;
-  try { sch = await getScheduler(); } catch (e) { console.error(e); status('לא הצלחתי לטעון את מנוע הזיהוי.', { hide: 6000 }); return; }
+  try { sch = await getScheduler(); } catch (e) { console.error(e); S.ocrRunning = false; setOcrBtn(false); status('לא הצלחתי לטעון את מנוע הזיהוי.', { hide: 6000 }); return; }
   const info = await getModelInfo();
   let done = 0;
+  S.ocrDone = () => done;
   const cancel = () => stopOcr();
   setOcrBtn(true);
   status(`מזהה טקסט: 0 מתוך ${list.length} עמודים`, { progress: 0, cancel, ocr: true });
+  const stale = () => S.ocrCancel || S.pdf !== pdf || S.ocrRun !== run;
   const one = async (i) => {
-    if (S.ocrCancel || S.pdf !== pdf) return;
+    if (stale()) return;
     const { canvas, scale } = await pageImage(i);
-    if (S.ocrCancel || S.pdf !== pdf) return;
+    if (stale()) return;
     const r = await sch.addJob('recognize', canvas, {}, { blocks: true, text: false });
     const words = [];
     for (const b of r.data.blocks || []) for (const par of b.paragraphs || []) for (const ln of par.lines || []) {
       for (const w of ln.words || []) words.push({ t: w.text, x0: w.bbox.x0 / scale, y0: w.bbox.y0 / scale, x1: w.bbox.x1 / scale, y1: w.bbox.y1 / scale, c: Math.round(w.confidence), eol: false });
       if (words.length) words[words.length - 1].eol = true;
     }
-    if (S.ocrCancel || S.pdf !== pdf) return;
+    if (stale()) return;
     setOcr(i, words);
     dbPut(ocrKey(i, info.version), words);
     done++;
@@ -900,8 +903,9 @@ async function ocrPages(list) {
   };
   // תור עבודה מקבילי
   let next = 0;
-  const workers = Array.from({ length: Math.min(3, list.length) }, async () => { while (next < list.length && !S.ocrCancel) await one(list[next++]); });
+  const workers = Array.from({ length: Math.min(3, list.length) }, async () => { while (next < list.length && !stale()) await one(list[next++]); });
   try { await Promise.all(workers); } catch (e) {}
+  if (S.ocrRun !== run || !S.ocrRunning) return; // כבר נעצר
   S.ocrRunning = false; setOcrBtn(false);
   status(S.ocrCancel ? `הזיהוי נעצר אחרי ${done} עמודים. מה שזוהה נשמר.` : `הזיהוי הסתיים: ${done} עמודים. אפשר לחפש בהם.`, { hide: 6000 });
   if (S.query) runSearch(true);
@@ -910,8 +914,12 @@ async function ocrPages(list) {
 function setOcrBtn(on) { const b = $('btnOcr'); if (!b.dataset.label) b.dataset.label = b.textContent; b.textContent = on ? '⏹ עצירת הזיהוי' : b.dataset.label; }
 function stopOcr() {
   S.ocrCancel = true;
-  status('עוצר…', { ocr: true });
-  if (ocrScheduler) { const sc = ocrScheduler; ocrScheduler = null; ocrLangsKey = null; sc.terminate().catch(() => {}); }
+  if (ocrScheduler) { const sc = ocrScheduler; ocrScheduler = null; ocrLangsKey = null; try { sc.terminate().catch(() => {}); } catch {} }
+  // מסיימים מיד, גם אם עבודה שכבר נשלחה למנוע לא תחזור
+  const n = S.ocrDone ? S.ocrDone() : 0;
+  S.ocrRunning = false; setOcrBtn(false);
+  status(`הזיהוי נעצר אחרי ${n} עמודים. מה שזוהה נשמר.`, { hide: 6000, ocr: true });
+  if (S.query) runSearch(true);
 }
 function askRange() {
   const n = S.numPages || 1, cp = currentPage();
